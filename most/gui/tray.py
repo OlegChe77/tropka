@@ -11,11 +11,11 @@ from PIL import Image, ImageDraw
 
 from ..config import CONTACT_URL, DONATE_URL
 
-ACCENT = (47, 111, 237, 255)
+ACCENT = (28, 124, 84, 255)  # как accent в theme.LIGHT
 
 
 def icon_image(size: int = 256) -> Image.Image:
-    """Синий скруглённый квадрат с белой аркой моста."""
+    """Зелёный скруглённый квадрат с белой аркой моста."""
     s = size
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
