@@ -21,7 +21,6 @@ I_CLEAR = "\ue74d"
 I_HEART = "\ueb51"
 I_CONTACT = "\ue724"  # самолётик
 I_CLOSE = "\ue711"
-I_MORE = "\ue712"
 I_PASTE = "\ue77f"
 I_PC = "\ue7f4"
 
@@ -109,7 +108,7 @@ QPushButton#iconBtn {{ font-family: "{icon}"; font-size: 13pt; border: none; bor
                        background: transparent; min-width: 38px; min-height: 38px; }}
 QPushButton#iconBtn:hover, QPushButton#iconBtn:focus {{ background: {hover}; }}
 QPushButton#iconBtn:pressed {{ background: {soft}; }}
-QPushButton#iconBtn::menu-indicator {{ image: none; width: 0; }}
+QPushButton#iconBtn:disabled {{ color: {track}; }}
 QPushButton#sendBtn {{ font-family: "{icon}"; font-size: 12pt; border: none; border-radius: 19px;
                        background: {accent}; color: {accent_text}; min-width: 38px; min-height: 38px; }}
 QPushButton#sendBtn:hover, QPushButton#sendBtn:focus {{ background: {accent_hover}; }}
@@ -120,18 +119,11 @@ QPushButton#link {{ border: none; border-radius: 6px; background: transparent; c
                     font-size: 9pt; font-weight: 600; padding: 4px 6px; }}
 QPushButton#link:hover, QPushButton#link:focus {{ background: {hover}; }}
 
-QMenu#more {{ background: {surface}; border: 1px solid {border}; border-radius: 14px; padding: 7px; }}
-#morePanel {{ background: transparent; }}
-#moreLine {{ background: {border}; max-height: 1px; min-height: 1px; border: none; }}
-QPushButton#menuBtn {{ border: none; border-radius: 9px; background: transparent; text-align: left;
-                       padding: 9px 12px; }}
-QPushButton#menuBtn:hover, QPushButton#menuBtn:focus {{ background: {hover}; }}
-QPushButton#menuBtn:disabled {{ color: {muted}; }}
 QPushButton#donateBtn {{ border: none; border-radius: 10px; background: {soft}; color: {accent};
-                         font-weight: 600; padding: 9px 14px; }}
+                         font-weight: 600; padding: 6px 10px; }}
 QPushButton#donateBtn:hover, QPushButton#donateBtn:focus {{ background: {out}; }}
 QPushButton#contactBtn {{ border: none; border-radius: 10px; background: #229ed9; color: #ffffff;
-                          font-weight: 600; padding: 9px 14px; }}
+                          font-weight: 600; padding: 6px 10px; }}
 QPushButton#contactBtn:hover, QPushButton#contactBtn:focus {{ background: #1b8bc0; }}
 
 #offline {{ background: {soft}; border-bottom: 1px solid {border}; }}

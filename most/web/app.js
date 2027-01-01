@@ -51,7 +51,6 @@ function showApp(info) {
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#pc-name").textContent = info.pc || "Компьютер";
-  closeMenu();
   listen();
 }
 
@@ -239,7 +238,7 @@ function place(li, ts, force) {
 function showEmpty() {
   const empty = !$("#list").children.length;
   $("#empty").hidden = !empty;
-  $("#clear").hidden = empty;
+  $("#clear").disabled = empty;
 }
 
 // ---------- прокрутка: новое внизу ----------
@@ -337,7 +336,6 @@ function drawPic(box, img) {
 
 // Лента общая: очистка стирает её у всех (на ПК и телефонах), файлы остаются.
 $("#clear").addEventListener("click", async () => {
-  closeMenu();
   if (!confirm("Очистить ленту? Она очистится у всех: на компьютере и телефонах. Файлы останутся.")) return;
   try {
     const r = await fetch("/api/clear", { method: "POST" });
@@ -762,7 +760,7 @@ function showSound() {
   const b = $("#sound");
   b.setAttribute("aria-pressed", String(soundOn));
   b.classList.toggle("off", !soundOn);
-  $("#sound-state").textContent = soundOn ? "Включён" : "Выключен";
+  b.title = soundOn ? "Звук включён" : "Звук выключен";
 }
 
 $("#sound").addEventListener("click", () => {
@@ -772,27 +770,6 @@ $("#sound").addEventListener("click", () => {
   if (soundOn) beep("test");
 });
 showSound();
-
-// ---------- меню «⋯» ----------
-
-function closeMenu() {
-  $("#menu").hidden = true;
-  $("#more").setAttribute("aria-expanded", "false");
-}
-
-$("#more").addEventListener("click", () => {
-  const open = $("#menu").hidden;
-  $("#menu").hidden = !open;
-  $("#more").setAttribute("aria-expanded", String(open));
-});
-document.addEventListener("click", (e) => {
-  if (!e.target.closest("#menu, #more") || e.target.closest("#menu a")) closeMenu();
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || $("#menu").hidden) return;
-  closeMenu();
-  $("#more").focus();
-});
 
 // ---------- мелочи ----------
 

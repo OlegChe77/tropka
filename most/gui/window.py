@@ -9,11 +9,11 @@ from datetime import datetime
 from pathlib import Path
 
 import qrcode
-from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
                                QLayout, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QPushButton, QScrollArea, QVBoxLayout, QWidget, QWidgetAction)
+                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import firewall, updater
 from ..config import CONTACT_URL, DONATE_URL
@@ -396,18 +396,23 @@ class MainWindow(QMainWindow):
     def _header(self) -> QWidget:
         w = QFrame()
         w.setObjectName("header")
-        row = QHBoxLayout(w)
-        row.setContentsMargins(14, 10, 10, 10)
-        row.setSpacing(10)
+        box = QVBoxLayout(w)
+        box.setContentsMargins(14, 10, 10, 10)
+        box.setSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(2)
         avatar = QLabel(theme.I_PHONE)
         avatar.setObjectName("avatar")
         avatar.setFixedSize(40, 40)
         avatar.setAlignment(Qt.AlignCenter)
         row.addWidget(avatar)
+        row.addSpacing(8)
         col = QVBoxLayout()
         col.setSpacing(0)
         self.title = QLabel()
         self.title.setObjectName("title")
+        # длинные имена телефонов не должны раздвигать окно — полностью они в подсказке
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status = QLabel()
         self.status.setObjectName("status")
         col.addWidget(self.title)
@@ -415,78 +420,53 @@ class MainWindow(QMainWindow):
         row.addLayout(col, 1)
         folder = _icon_button(theme.I_FOLDER, "Открыть папку с принятыми файлами")
         folder.clicked.connect(self.open_downloads)
-        self.qr_btn = _icon_button(theme.I_QR, "Подключить телефон: QR-код и PIN")
-        self.qr_btn.clicked.connect(self.show_qr)
-        more = _icon_button(theme.I_MORE, "Ещё: звук, очистка ленты, контакты")
-        menu = self._more_menu()
-        more.clicked.connect(lambda: menu.popup(more.mapToGlobal(
-            QPoint(more.width() - menu.sizeHint().width(), more.height() + 4))))
-        row.setSpacing(4)
-        row.insertSpacing(1, 6)
-        row.addWidget(folder)
-        row.addWidget(self.qr_btn)
-        row.addWidget(more)
+        self.sound_btn = _icon_button("", "")
+        self.sound_btn.clicked.connect(self.toggle_sound)
+        self._show_sound()
+        self.clear_btn = _icon_button(theme.I_CLEAR, "Очистить ленту")
+        self.clear_btn.clicked.connect(self.clear_feed)
+        qr = _icon_button(theme.I_QR, "Подключить телефон: QR-код и PIN")
+        qr.clicked.connect(self.show_qr)
+        for b in (folder, self.sound_btn, self.clear_btn, qr):
+            row.addWidget(b)
+        box.addLayout(row)
+        links = QHBoxLayout()
+        links.setSpacing(8)
+        self.donate_btn = self._link_button("Помощь проекту", "donateBtn", DONATE_URL)
+        self.contact_btn = self._link_button("Контакты", "contactBtn", CONTACT_URL,
+                                             "Написать автору в Telegram")
+        links.addWidget(self.donate_btn, 1)
+        links.addWidget(self.contact_btn, 1)
+        box.addLayout(links)
+        self._paint_links()
         return w
 
-    def _more_menu(self) -> QMenu:
-        menu = QMenu(self)
-        menu.setObjectName("more")
-        _round(menu)
-        panel = QWidget()
-        panel.setObjectName("morePanel")
-        col = QVBoxLayout(panel)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(2)
+    def _link_button(self, text: str, name: str, url: str, tip: str = "") -> QPushButton:
+        b = QPushButton("\u2002" + text)  # просвет между значком и подписью: в стилях Qt его не задать
+        b.setObjectName(name)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setIconSize(QSize(16, 16))
+        b.clicked.connect(lambda: webbrowser.open(url))
+        return b
 
-        gap = "\u2002"  # просвет между значком и подписью: в стилях Qt его не задать
-
-        def button(text: str, name: str, slot, tip: str = "") -> QPushButton:
-            b = QPushButton(text and gap + text)
-            b.setObjectName(name)
-            b.setToolTip(tip)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setIconSize(QSize(18, 18))
-            b.clicked.connect(menu.close)
-            b.clicked.connect(slot)
-            col.addWidget(b)
-            return b
-
-        self.sound_btn = button("", "menuBtn", self.toggle_sound)
-        self.clear_btn = button("Очистить ленту", "menuBtn", self.clear_feed)
-        line = QFrame()
-        line.setObjectName("moreLine")
-        col.addSpacing(5)
-        col.addWidget(line)
-        col.addSpacing(7)
-        self.donate_btn = button("Помощь проекту", "donateBtn", lambda: webbrowser.open(DONATE_URL))
-        col.addSpacing(4)
-        self.contact_btn = button("Контакты", "contactBtn", lambda: webbrowser.open(CONTACT_URL),
-                                  "Написать автору в Telegram")
-        panel.setFixedWidth(230)
-        act = QWidgetAction(menu)
-        act.setDefaultWidget(panel)
-        menu.addAction(act)
-        menu.aboutToShow.connect(self._fill_menu)
-        self._fill_menu()
-        self.more_menu = menu
-        return menu
-
-    def _fill_menu(self) -> None:
-        """Подписи и значки: зависят от звука, ленты и темы."""
-        c = theme.colors()
-        on = self.sounds.enabled
-        self.sound_btn.setText("\u2002Звук включён" if on else "\u2002Звук выключен")
-        self.sound_btn.setIcon(theme.glyph_icon(theme.I_SOUND if on else theme.I_MUTE, c["text"]))
-        self.sound_btn.setToolTip("Выключить звук" if on else "Включить звук")
-        feed = getattr(self, "feed", None)
-        self.clear_btn.setEnabled(bool(feed and feed.bubbles))
-        self.clear_btn.setIcon(theme.glyph_icon(theme.I_CLEAR, c["text"]))
-        self.donate_btn.setIcon(theme.glyph_icon(theme.I_HEART, c["accent"]))
+    def _paint_links(self) -> None:
+        self.donate_btn.setIcon(theme.glyph_icon(theme.I_HEART, theme.colors()["accent"]))
         self.contact_btn.setIcon(theme.glyph_icon(theme.I_CONTACT, "#ffffff"))
+
+    def changeEvent(self, e: QEvent) -> None:
+        super().changeEvent(e)
+        if e.type() == QEvent.PaletteChange and hasattr(self, "contact_btn"):
+            self._paint_links()  # Windows сменила светлую тему на тёмную или обратно
+
+    def _show_sound(self) -> None:
+        on = self.sounds.enabled
+        self.sound_btn.setText(theme.I_SOUND if on else theme.I_MUTE)
+        self.sound_btn.setToolTip("Звук включён — выключить" if on else "Звук выключен — включить")
 
     def toggle_sound(self) -> None:
         self.sounds.set_enabled(not self.sounds.enabled)
-        self._fill_menu()
+        self._show_sound()
         self.sounds.play("text")
 
     def _offline_strip(self) -> QWidget:
@@ -530,7 +510,7 @@ class MainWindow(QMainWindow):
         self.feed.setVisible(not pairing)
         self.pair_page.setVisible(pairing)
         self.offline.setVisible(not self.online and not pairing)
-        self.qr_btn.setVisible(not pairing)
+        self.clear_btn.setEnabled(bool(self.feed.bubbles))
 
     def _composer(self) -> QWidget:
         w = QFrame()
@@ -635,6 +615,7 @@ class MainWindow(QMainWindow):
         self._update_targets()
         names = list(dict.fromkeys(self.online.values()))
         self.title.setText(", ".join(names) if names else "Телефон")
+        self.title.setToolTip(", ".join(names))
         online = bool(names)
         self.status.setText("на связи" if online else "не подключён")
         self.status.setProperty("online", "true" if online else "false")
@@ -925,7 +906,8 @@ class MainWindow(QMainWindow):
     def show_qr(self) -> None:
         self.bring_up()
         if not self.pair_page.isHidden():
-            return  # QR уже в самом окне
+            self.say("QR-код уже на экране — наведите на него камеру телефона")
+            return
         if self._qr is None:
             self._qr = QrDialog(self.service, self)
             self._qr.panel.fix_requested.connect(self.fix_network)
