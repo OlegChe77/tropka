@@ -1,6 +1,15 @@
 "use strict";
 
 const $ = (s) => document.querySelector(s);
+
+// браузеры до 2020 года (старые Android и iPhone) этого не умеют
+if (!Element.prototype.replaceChildren) {
+  Element.prototype.replaceChildren = function (...nodes) {
+    this.textContent = "";
+    this.append(...nodes);
+  };
+}
+
 const queue = [];        // файлы, ждущие отправки
 let current = null;      // отправляется сейчас
 let wakeLock = null;
@@ -27,6 +36,7 @@ async function init() {
 
 function showLogin() {
   if (events) events.close();
+  $("#boot").hidden = true;
   $("#app").hidden = true;
   $("#login").hidden = false;
   $("#pin").focus();
@@ -34,6 +44,7 @@ function showLogin() {
 
 function showApp(info) {
   me = info;
+  $("#boot").hidden = true;
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#pc-name").textContent = info.pc || "Компьютер";
@@ -557,6 +568,11 @@ function size(n) {
 }
 
 // ---------- экран не гаснет во время передачи ----------
+
+// при простом входе (http) и в старых браузерах удержать экран нельзя
+if (!("wakeLock" in navigator)) {
+  $("#awake").textContent = "Пока идёт передача, касайтесь экрана, чтобы он не погас, и не закрывайте вкладку.";
+}
 
 async function holdWake() {
   if (wakeLock || !("wakeLock" in navigator)) return;

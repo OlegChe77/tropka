@@ -10,6 +10,12 @@
 </head>
 <body>
 
+<!-- видно, пока не заработал app.js; подсказка проявляется через несколько секунд -->
+<div id="boot" class="screen">
+  <p>Открываю «Тропку»…</p>
+  <p class="boot-help">Не открывается? Этот браузер не подходит: скопируйте адрес страницы и откройте его в Chrome, а на iPhone — в Safari.</p>
+</div>
+
 <main id="login" class="screen" hidden>
   <div class="card login-card">
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Тропка</div>
@@ -63,8 +69,11 @@
     <p id="empty" class="muted small">Здесь появятся файлы и тексты с компьютера и других телефонов</p>
   </section>
 
-  <p class="note small">Не блокируйте экран и не закрывайте вкладку, пока идёт передача.</p>
-  <p class="note"><a class="btn small" href="https://dalink.to/olegche" target="_blank" rel="noopener">❤ Помощь проекту</a></p>
+  <p class="note small" id="awake">Не блокируйте экран и не закрывайте вкладку, пока идёт передача.</p>
+  <p class="note links">
+    <a class="btn small" href="https://dalink.to/olegche" target="_blank" rel="noopener">❤ Помощь проекту</a>
+    <a class="btn small contact" href="https://t.me/ZeroCool77" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M21 4 3 11.2l5.4 1.9L17 7.6l-6.6 6.5v5.4l3-3.6 4.6 3.4z"/></svg>Контакты</a>
+  </p>
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </main>
 

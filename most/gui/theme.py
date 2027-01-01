@@ -18,6 +18,7 @@ I_SOUND = "\ue767"
 I_MUTE = "\ue74f"
 I_CLEAR = "\ue74d"
 I_HEART = "\ueb51"
+I_CONTACT = "\ue724"  # самолётик
 
 LIGHT = {
     "bg": "#f3f4f6", "surface": "#ffffff", "surface2": "#eceef2", "border": "#dfe2e8",
@@ -89,6 +90,9 @@ QPushButton#iconBtn:pressed {{ background: {surface2}; }}
 QPushButton#sendBtn {{ font-family: "{icon}"; font-size: 12pt; border: none; border-radius: 18px;
                        background: {accent}; color: {accent_text}; min-width: 36px; min-height: 36px; }}
 QPushButton#sendBtn:hover {{ background: {accent}; border: 2px solid {out_border}; }}
+QPushButton#contactBtn {{ font-family: "{icon}"; font-size: 11pt; border: none; border-radius: 16px;
+                          background: #229ed9; color: #ffffff; min-width: 32px; min-height: 32px; }}
+QPushButton#contactBtn:hover {{ background: #1b8bc0; }}
 QPushButton#textBtn {{ border: 1px solid {border}; border-radius: 8px; background: {surface};
                        padding: 6px 12px; min-height: 22px; }}
 QPushButton#textBtn:hover {{ background: {hover}; }}
@@ -130,7 +134,7 @@ QPlainTextEdit#input:focus {{ border: 1px solid {accent}; }}
              color: {accent}; font-size: 13pt; font-weight: 600; }}
 
 QDialog {{ background: {surface}; }}
-#qrBox {{ background: #ffffff; border-radius: 12px; }}
+#qrBox {{ background: #ffffff; color: #1b1d22; border-radius: 12px; }}
 #pin {{ font-size: 26pt; font-weight: 600; letter-spacing: 6px; }}
 #hint {{ color: {muted}; font-size: 9pt; }}
 #netWarn {{ color: {bad}; font-size: 9pt; }}

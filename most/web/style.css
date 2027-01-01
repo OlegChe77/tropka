@@ -54,7 +54,7 @@ h2 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 28px 0 10px
 }
 
 /* вход */
-#login { min-height: 100dvh; display: flex; align-items: center; }
+#login { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; }
 .login-card { width: 100%; text-align: center; }
 .brand { font-size: 26px; font-weight: 700; display: inline-flex; align-items: center; gap: 10px; }
 .brand-mark {
@@ -159,5 +159,13 @@ h2 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 28px 0 10px
 .item.new { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .item-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .item-text a { color: var(--accent); }
+
+.links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.btn.contact { background: #229ed9; color: #fff; display: inline-flex; align-items: center; gap: 6px; }
+
+/* пока страница не заработала */
+#boot { text-align: center; padding-top: 30vh; }
+.boot-help { color: var(--muted); opacity: 0; animation: boot-help .3s 5s forwards; }
+@keyframes boot-help { to { opacity: 1; } }
 
 .note { color: var(--muted); text-align: center; margin-top: 28px; }

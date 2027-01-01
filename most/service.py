@@ -8,7 +8,7 @@ from pathlib import Path
 from . import config
 from .certs import ensure_cert, server_context
 from .events import Events
-from .netutil import lan_ips
+from .netutil import Net, lan_networks
 from .server import Bridge
 from .store import Store
 
@@ -20,10 +20,13 @@ class BridgeService:
                  tls: bool = True, data_dir: Path | None = None,
                  downloads: Path | None = None) -> None:
         self.data_dir = data_dir or config.data_dir()
-        ips = lan_ips() or ["127.0.0.1"]
-        # адреса для QR; сертификат всегда на адреса в сети, чтобы не пересоздавать его
-        self.ips = ["127.0.0.1"] if host in ("127.0.0.1", "localhost") else ips
-        ctx = server_context(*ensure_cert(self.data_dir, ips)) if tls else None
+        self._local = host in ("127.0.0.1", "localhost")
+        nets = lan_networks()
+        # сети для QR (пусто — ПК не в сети); сертификат всегда на адреса в сети,
+        # чтобы не пересоздавать его
+        self.nets = [Net("127.0.0.1")] if self._local else nets
+        ctx = server_context(*ensure_cert(self.data_dir, [n.ip for n in nets])) if tls else None
+        self._ctx = ctx
         self.store = Store(self.data_dir / "most.db")
         self.events = Events()
         self.bridge = Bridge(self.store, downloads or config.downloads_dir(), self.events,
@@ -33,6 +36,28 @@ class BridgeService:
         self._stop: asyncio.Event | None = None
         self._ready = threading.Event()
         self._error: BaseException | None = None
+
+    @property
+    def ips(self) -> list[str]:
+        return [n.ip for n in self.nets] or ["127.0.0.1"]
+
+    def refresh_nets(self) -> bool:
+        """Перечитать адреса ПК: Wi-Fi могли включить или сменить уже после запуска."""
+        nets = [Net("127.0.0.1")] if self._local else lan_networks()
+        if nets == self.nets:
+            return False
+        self.nets = nets
+        if nets and self._ctx and self._loop:
+            self._loop.call_soon_threadsafe(self._update_cert, self.ips)
+        return True
+
+    def _update_cert(self, ips: list[str]) -> None:
+        self._ctx.load_cert_chain(*ensure_cert(self.data_dir, ips))
+
+    def set_plain(self, on: bool, timeout: float = 5) -> None:
+        """Простой вход (http) вкл/выкл; выбор запоминается."""
+        asyncio.run_coroutine_threadsafe(self.bridge.set_plain(on), self._loop).result(timeout)
+        config.save_setting(self.data_dir, "plain", on)
 
     def start(self, timeout: float = 10) -> None:
         self._thread = threading.Thread(target=self._run, name="most-server", daemon=True)
@@ -60,6 +85,11 @@ class BridgeService:
         self._loop = asyncio.get_running_loop()
         self._stop = asyncio.Event()
         await self.bridge.start()
+        if config.load_settings(self.data_dir).get("plain"):
+            try:
+                await self.bridge.set_plain(True)
+            except OSError:  # порты заняты — остаётся обычный вход
+                pass
         self._ready.set()
         try:
             await self._stop.wait()

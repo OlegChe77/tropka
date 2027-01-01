@@ -1,8 +1,9 @@
 """Звуки ПК через winsound (без QtMultimedia). Вкл/выкл хранится в settings.json."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
+
+from .config import load_settings, save_setting
 
 try:
     import winsound
@@ -15,24 +16,12 @@ NAMES = ("online", "file", "text", "delivered")
 
 class Sounds:
     def __init__(self, data_dir: Path) -> None:
-        self._file = data_dir / "settings.json"
-        self.enabled = bool(self._load().get("sound", True))
-
-    def _load(self) -> dict:
-        try:
-            data = json.loads(self._file.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        self._dir = data_dir
+        self.enabled = bool(load_settings(data_dir).get("sound", True))
 
     def set_enabled(self, on: bool) -> None:
         self.enabled = on
-        data = self._load()
-        data["sound"] = on
-        try:
-            self._file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            pass
+        save_setting(self._dir, "sound", on)
 
     def play(self, name: str) -> None:
         """Не ждёт конца звука; новый звук прерывает предыдущий."""

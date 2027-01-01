@@ -18,22 +18,22 @@
 
 ## Файлы
 - `most/__main__.py` — запуск: по умолчанию окно (`gui.run`), `--console` — консоль (QR в терминале + `%APPDATA%\Tropka\qr.png`, строка: путь → файл, иначе текст). Файлы-аргументы уходят на телефон.
-- `most/service.py` — `BridgeService`: Store + Events + Bridge, сервер в своём потоке с asyncio-циклом; `start()` ждёт запуска, `stop()`; `ips` — адреса для QR.
+- `most/service.py` — `BridgeService`: Store + Events + Bridge, сервер в своём потоке с asyncio-циклом; `start()` ждёт запуска, `stop()`; `nets`/`ips` — адреса для QR, `refresh_nets()` — перечитать (окно QR зовёт каждые 3 с) и обновить сертификат на ходу; `set_plain()` — простой вход.
 - `most/gui/__init__.py` — `run()`: QApplication, один экземпляр (QLocalServer `tropka-<user>`: второй запуск передаёт файлы первому и выходит), трей, тема.
 - `most/gui/window.py` — `MainWindow` (шапка, лента, поле, перетаскивание, «Буфер»: файлы/картинка/текст), `QrDialog` (QR, PIN, «Новый PIN»), `EventRelay` (события → Qt-сигнал).
 - `most/gui/feed.py` — `FeedView`, пузыри `TextBubble`/`FileBubble` (ход передачи, «Открыть», «Показать в папке», «Копировать»), разделители дат.
 - `most/gui/theme.py` — цвета светлой/тёмной темы, QSS, значки Segoe MDL2 Assets. `MOST_THEME=dark|light` — принудительно.
 - `most/sounds.py` — звуки ПК (winsound, `most/sounds/*.wav`: online/file/text/delivered), вкл/выкл в `%APPDATA%\Tropka\settings.json`; кнопка-динамик в шапке окна. WAV делает `packaging/make_sounds.py`.
-- `most/gui/tray.py` — значок в трее (pystray, свой поток): «Открыть», «Показать QR», «Помощь проекту», «Выход»; картинка значка (PIL).
+- `most/gui/tray.py` — значок в трее (pystray, свой поток): «Открыть», «Показать QR», «Помощь проекту», «Контакты», «Выход»; картинка значка (PIL).
 - `most/server.py` — `Bridge`: PIN, сессии-cookie, API (`/api/upload` PUT, `/api/text`, `/api/feed`, `/api/clear` POST, `/api/events` SSE, `/api/file/{id}`, `?view=1` — «Открыть» в браузере), `offer_file/offer_text/clear_feed` (из любого потока), `online_devices()`.
 - `most/certs.py` — самоподписанный сертификат (EC P-256, SAN с IP ПК).
 - `most/store.py` — SQLite: `devices` (хэш токена), `history` (лента: in — с телефона, out — с ПК), `deliveries` (кто что забрал), `meta` (`history_floor`); `pending_for` — очередь «на телефон»; `clear_history`.
 - `most/events.py` — шина событий (`device_joined/online/offline`, `upload_*`, `file_received`, `text_received`, `file_offered`, `text_offered`, `delivered`, `feed_cleared`).
 - `most/config.py` — пути, `APP_NAME`: данные `%APPDATA%\Tropka` (старый `%APPDATA%\Most` переносится при первом запуске, если новой папки нет), принятые файлы «Загрузки\Tropka».
-- `most/netutil.py` — IP в локальной сети.
+- `most/netutil.py` — сети ПК (`lan_networks()` → `Net(ip, name)`, GetAdaptersAddresses через ctypes); порядок: домашняя сеть, адаптеры без шлюза, VPN.
 - `most/firewall.py` — пустит ли Windows телефон: правило брандмауэра для exe (`netsh … show rule`, без админа), общедоступная ли сеть (PowerShell `Get-NetConnectionProfile`); `fix()` — одним UAC удаляет старые правила exe и правило старого имени «Мост», добавляет разрешающее (частная+домен) и делает сеть частной. В exe проверка при запуске (`MainWindow.check_network`): вопрос «Разрешить» + предупреждение и кнопка в окне QR.
 - `most/web/` — страница телефона (index.html, style.css, app.js), без внешних библиотек. Звуки — Web Audio (синтез), кнопка-динамик, выбор в `localStorage`.
-- `tests/test_server.py` — тесты (unittest, без сети).
+- `tests/test_server.py`, `tests/test_net.py` (адреса, сертификат, смена сети) — тесты (unittest, без сети).
 - `build.ps1` — сборка `dist\Tropka.exe`; `packaging/most.spec` (что кладём/выкидываем), `packaging/launcher.py` (точка входа), `packaging/make_assets.py` (значок .ico из `tray.icon_image`, свойства файла из `most.__version__` → `build/`).
 - `PHONE_TEST.md` — инструкция для ручной проверки exe с Android/iPhone.
 
@@ -51,6 +51,9 @@ dist\Tropka.exe --host 127.0.0.1 --port 47398          # проверка exe: c
 
 ## Подводные камни
 - Сертификат самоподписанный: телефон один раз предупредит (Chrome помнит исключение ~неделю, потом спросит снова). Убрать предупреждение: свой корневой сертификат, установленный на телефон, или HTTP (но без HTTPS браузер не даёт Wake Lock). Новый IP ПК → новый сертификат → предупреждение снова.
+- Простой вход (`Bridge.set_plain`, `plain` в settings.json): http на порту +10, по умолчанию выключен, порт открыт только пока включён. Нужен встроенным браузерам (сканеры QR, мессенджеры), где предупреждение о сертификате не обойти. Cookie другая (`most_p`): Secure-cookie https браузер не даёт заменить по http. Нет Wake Lock.
+- Пока не заработал `app.js`, видно `#boot` с подсказкой (раньше — пустая страница). Новые функции JS проверять на старых браузерах: для `replaceChildren` есть замена в начале `app.js`.
+- «Контакты» → https://t.me/ZeroCool77 (`config.CONTACT_URL`): самолётик в шапке окна, трей, низ страницы телефона.
 - Сервер слушает 0.0.0.0: Windows спросит доступ — разрешить в **частной** сети. Для проверок без окна брандмауэра запускать `Bridge(host="127.0.0.1")`.
 - Работает только в одной сети; фоновых уведомлений на телефоне нет; при блокировке экрана передача рвётся (страница держит Wake Lock).
 - Cookie `SameSite=Lax`, не Strict: вход по QR — переход из камеры, Strict-cookie потерялась бы на редиректе.

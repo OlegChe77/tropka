@@ -25,6 +25,8 @@ from .store import Store
 
 WEB_DIR = Path(__file__).parent / "web"
 COOKIE = "most_s"
+# у простого входа своё имя: cookie с Secure браузер не даёт заменить по http
+PLAIN_COOKIE = "most_p"
 SESSION_SECONDS = 30 * 24 * 3600
 PIN_TRIES = 5
 PIN_LOCK_SECONDS = 60
@@ -109,6 +111,8 @@ class Bridge:
         self.pin = new_pin()
         self._tries: dict[str, tuple[int, float]] = {}  # ip -> (ошибок, блок до)
         self._runner: web.AppRunner | None = None
+        self._plain: web.TCPSite | None = None  # простой вход: http на соседнем порту
+        self.plain_port = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: list[tuple[int, asyncio.Queue]] = []  # открытые ленты: (устройство, очередь)
         downloads.mkdir(parents=True, exist_ok=True)
@@ -121,6 +125,8 @@ class Bridge:
         return "https" if self.ssl_context else "http"
 
     def url(self, ip: str) -> str:
+        if self.plain_port:
+            return f"http://{ip}:{self.plain_port}/"
         return f"{self.scheme}://{ip}:{self.port}/"
 
     def pair_url(self, ip: str) -> str:
@@ -153,22 +159,40 @@ class Bridge:
         # открытые ленты (SSE) не дают серверу остановиться — ждём их недолго
         self._runner = web.AppRunner(self.make_app(), access_log=None, shutdown_timeout=2)
         await self._runner.setup()
-        ports = [0] if self.port == 0 else range(self.port, self.port + PORT_ATTEMPTS)
-        for port in ports:
-            site = web.TCPSite(self._runner, self.host, port, ssl_context=self.ssl_context)
+        try:
+            _, self.port = await self._listen(self.port, self.ssl_context)
+        except OSError:
+            await self._runner.cleanup()
+            raise
+
+    async def _listen(self, first: int, ctx: ssl.SSLContext | None) -> tuple[web.TCPSite, int]:
+        """Занять первый свободный порт начиная с first (0 — любой)."""
+        for port in [0] if first == 0 else range(first, first + PORT_ATTEMPTS):
+            before = set(self._runner.addresses)
+            site = web.TCPSite(self._runner, self.host, port, ssl_context=ctx)
             try:
                 await site.start()
             except OSError:
+                await site.stop()
                 continue
-            self.port = self._runner.addresses[0][1]
-            return
-        await self._runner.cleanup()
-        raise OSError(f"Порты {self.port}–{self.port + PORT_ATTEMPTS - 1} заняты")
+            return site, (set(self._runner.addresses) - before).pop()[1]
+        raise OSError(f"Порты {first}–{first + PORT_ATTEMPTS - 1} заняты")
+
+    async def set_plain(self, on: bool) -> None:
+        """Простой вход: http без сертификата — для браузеров, которые не пускают дальше
+        предупреждения. Шифрования нет, поэтому порт открыт, только пока вход включён."""
+        if on and self._plain is None and self.ssl_context:
+            first = self.port + PORT_ATTEMPTS if self.host != "127.0.0.1" else 0
+            self._plain, self.plain_port = await self._listen(first, None)
+        elif not on and self._plain:
+            await self._plain.stop()
+            self._plain, self.plain_port = None, 0
 
     async def stop(self) -> None:
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
+            self._plain, self.plain_port = None, 0
 
     # --- доступ ---
 
@@ -187,10 +211,12 @@ class Bridge:
                                 "default-src 'self'; img-src 'self' blob: data:")
         if path.startswith("/api/") or path == "/":
             resp.headers["Cache-Control"] = "no-store"
+        elif path.startswith("/static/"):  # после обновления программы — сразу новая страница
+            resp.headers["Cache-Control"] = "no-cache"
         return resp
 
     def _device_from(self, request: web.Request) -> dict | None:
-        token = request.cookies.get(COOKIE)
+        token = request.cookies.get(COOKIE if request.secure else PLAIN_COOKIE)
         if not token:
             return None
         device = self.store.device_by_token(_hash(token))
@@ -220,8 +246,9 @@ class Bridge:
         token = secrets.token_urlsafe(32)
         name = guess_device(request.headers.get("User-Agent", ""))
         device_id = self.store.add_device(_hash(token), name)
-        resp.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, path="/", httponly=True,
-                        secure=self.ssl_context is not None, samesite="Lax")
+        resp.set_cookie(COOKIE if request.secure else PLAIN_COOKIE, token,
+                        max_age=SESSION_SECONDS, path="/", httponly=True,
+                        secure=request.secure, samesite="Lax")
         self.events.emit("device_joined", id=device_id, name=name, ip=request.remote)
 
     # --- страницы и API ---

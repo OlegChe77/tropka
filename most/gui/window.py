@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLay
                                QWidget)
 
 from .. import firewall
-from ..config import DONATE_URL
+from ..config import CONTACT_URL, DONATE_URL
 from ..service import BridgeService
 from ..sounds import Sounds
 from . import theme
@@ -60,6 +60,14 @@ def qr_pixmap(text: str, size: int = 248) -> QPixmap:
     return pm
 
 
+SAFE_HINT = ("Телефон и компьютер должны быть в одной сети Wi-Fi. "
+             "При первом входе браузер предупредит о сертификате — это нормально: "
+             "«Дополнительно» → «Перейти на сайт».")
+PLAIN_HINT = ("Простой вход: предупреждения не будет, но и шифрования нет — "
+              "только для домашней сети. Всё равно не открывается? Выключите VPN на телефоне "
+              "и проверьте, что он в той же сети Wi-Fi.")
+
+
 def net_problem(status: firewall.Status) -> str:
     """Что мешает телефону подключиться — простыми словами."""
     parts = []
@@ -93,9 +101,8 @@ class QrDialog(QDialog):
         self.qr.setFixedSize(272, 272)
         box.addWidget(self.qr, 0, Qt.AlignHCenter)
         self.ip = QComboBox()
-        self.ip.addItems(service.ips)
-        self.ip.setVisible(len(service.ips) > 1)
-        self.ip.setToolTip("Адрес компьютера в сети, к которой подключён телефон")
+        self.ip.setToolTip("Сеть, к которой подключён телефон")
+        self._fill_nets()
         self.ip.currentIndexChanged.connect(self.refresh)
         box.addWidget(self.ip)
         self.url = QLabel()
@@ -112,13 +119,16 @@ class QrDialog(QDialog):
         self.pin.setAlignment(Qt.AlignCenter)
         self.pin.setTextInteractionFlags(Qt.TextSelectableByMouse)
         box.addWidget(self.pin)
-        hint = QLabel("Телефон и компьютер должны быть в одной сети Wi-Fi. "
-                      "При первом входе браузер предупредит о сертификате — это нормально: "
-                      "«Дополнительно» → «Перейти на сайт».")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        hint.setAlignment(Qt.AlignCenter)
-        box.addWidget(hint)
+        self.hint = QLabel()
+        self.hint.setObjectName("hint")
+        self.hint.setWordWrap(True)
+        self.hint.setAlignment(Qt.AlignCenter)
+        box.addWidget(self.hint)
+        self.plain = QPushButton()
+        self.plain.setObjectName("textBtn")
+        self.plain.clicked.connect(self.toggle_plain)
+        self.plain.setVisible(service.bridge.ssl_context is not None)
+        box.addWidget(self.plain)
         self.net_warn = QLabel()
         self.net_warn.setObjectName("netWarn")
         self.net_warn.setWordWrap(True)
@@ -143,15 +153,57 @@ class QrDialog(QDialog):
         row.addWidget(done)
         box.addLayout(row)
         self.setFixedWidth(360)
+        self._watch = QTimer(self)  # сеть сменилась при открытом окне — сразу новый QR
+        self._watch.setInterval(3000)
+        self._watch.timeout.connect(self._check_nets)
         self.refresh()
+
+    def showEvent(self, e) -> None:
+        self._check_nets()
+        self._watch.start()
+        super().showEvent(e)
+
+    def hideEvent(self, e) -> None:
+        self._watch.stop()
+        super().hideEvent(e)
+
+    def _check_nets(self) -> None:
+        if self.service.refresh_nets():
+            self._fill_nets()
+            self.refresh()
+
+    def _fill_nets(self) -> None:
+        nets = self.service.nets
+        self.ip.blockSignals(True)
+        self.ip.clear()
+        for n in nets:
+            self.ip.addItem(f"{n.ip} — {n.name}" if n.name else n.ip, n.ip)
+        self.ip.blockSignals(False)
+        self.ip.setVisible(len(nets) > 1)
 
     def refresh(self) -> None:
         bridge = self.service.bridge
-        ip = self.ip.currentText() or self.service.ips[0]
-        self.qr.setPixmap(qr_pixmap(bridge.pair_url(ip)))
-        self.url.setText(bridge.url(ip))
+        ip = self.ip.currentData()
+        if ip:
+            self.qr.setPixmap(qr_pixmap(bridge.pair_url(ip)))
+            self.url.setText(bridge.url(ip))
+        else:
+            self.qr.setText("Компьютер не подключён к сети")
+            self.url.setText("Подключите его к той же сети, что и телефон")
         pin = bridge.pin
         self.pin.setText(f"{pin[:3]} {pin[3:]}")
+        on = bool(bridge.plain_port)
+        self.hint.setText(PLAIN_HINT if on else SAFE_HINT)
+        self.plain.setText("Вернуть защищённый вход" if on
+                           else "Не открывается? Вход без шифрования")
+        self.adjustSize()
+
+    def toggle_plain(self) -> None:
+        try:
+            self.service.set_plain(not self.service.bridge.plain_port)
+        except (OSError, TimeoutError) as e:
+            QMessageBox.warning(self, "Тропка", f"Не получилось переключить вход:\n{e}")
+        self.refresh()
 
     def new_pin(self) -> None:
         self.service.bridge.regenerate_pin()
@@ -276,6 +328,9 @@ class MainWindow(QMainWindow):
         clear.clicked.connect(self.clear_feed)
         donate = _icon_button(theme.I_HEART, "Помощь проекту")
         donate.clicked.connect(lambda: webbrowser.open(DONATE_URL))
+        contact = _icon_button(theme.I_CONTACT, "Контакты: написать автору в Telegram", "contactBtn")
+        contact.clicked.connect(lambda: webbrowser.open(CONTACT_URL))
+        row.addWidget(contact)
         row.addWidget(donate)
         row.addWidget(self.sound_btn)
         row.addWidget(clear)
@@ -327,7 +382,7 @@ class MainWindow(QMainWindow):
         names = list(dict.fromkeys(self.online.values()))
         self.title.setText(", ".join(names) if names else "Телефон")
         online = bool(names)
-        self.status.setText("на связи" if online else "не подключён — нажмите QR, чтобы подключить")
+        self.status.setText("на связи" if online else "не подключён — нажмите QR")
         self.status.setProperty("online", "true" if online else "false")
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)

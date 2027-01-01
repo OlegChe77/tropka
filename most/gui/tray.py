@@ -9,7 +9,7 @@ from typing import Callable
 import pystray
 from PIL import Image, ImageDraw
 
-from ..config import DONATE_URL
+from ..config import CONTACT_URL, DONATE_URL
 
 ACCENT = (47, 111, 237, 255)
 
@@ -48,6 +48,7 @@ class Tray:
             pystray.MenuItem("Открыть", lambda: on_open(), default=True),
             pystray.MenuItem("Показать QR", lambda: on_qr()),
             pystray.MenuItem("Помощь проекту", lambda: webbrowser.open(DONATE_URL)),
+            pystray.MenuItem("Контакты", lambda: webbrowser.open(CONTACT_URL)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Выход", lambda: on_quit()),
         )

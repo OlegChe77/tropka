@@ -1,6 +1,7 @@
 """Пути и настройки по умолчанию."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -8,6 +9,7 @@ from pathlib import Path
 
 APP_NAME = "Тропка"
 DONATE_URL = "https://dalink.to/olegche"  # «Помощь проекту»
+CONTACT_URL = "https://t.me/ZeroCool77"  # «Контакты»
 DEFAULT_PORT = 47321
 
 # GUID папки «Загрузки» в реестре Windows
@@ -44,6 +46,25 @@ def _system_downloads() -> Path:
         return Path(os.path.expandvars(value))
     except (ImportError, OSError):
         return Path.home() / "Downloads"
+
+
+def load_settings(folder: Path) -> dict:
+    """Настройки из settings.json (нет файла или испорчен — пусто)."""
+    try:
+        data = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_setting(folder: Path, key: str, value) -> None:
+    data = load_settings(folder)
+    data[key] = value
+    try:
+        (folder / "settings.json").write_text(json.dumps(data, ensure_ascii=False),
+                                              encoding="utf-8")
+    except OSError:
+        pass
 
 
 def pc_name() -> str:

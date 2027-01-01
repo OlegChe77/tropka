@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 VALID_DAYS = 397  # дольше браузеры не любят
+MAX_IPS = 20
 
 
 def ensure_cert(folder: Path, ips: list[str]) -> tuple[Path, Path]:
@@ -20,6 +21,8 @@ def ensure_cert(folder: Path, ips: list[str]) -> tuple[Path, Path]:
     cert_path, key_path = folder / "cert.pem", folder / "key.pem"
     if _usable(cert_path, key_path, ips):
         return cert_path, key_path
+    # прежние адреса оставляем: вернулись в старую сеть — тот же сертификат, без нового вопроса
+    ips = list(dict.fromkeys([*ips, *_cert_ips(cert_path)]))[:MAX_IPS]
 
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Tropka local")])
@@ -53,17 +56,24 @@ def ensure_cert(folder: Path, ips: list[str]) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
+def _cert_ips(cert_path: Path) -> list[str]:
+    try:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except (OSError, ValueError, x509.ExtensionNotFound):
+        return []
+    return [str(a) for a in san.get_values_for_type(x509.IPAddress)]
+
+
 def _usable(cert_path: Path, key_path: Path, ips: list[str]) -> bool:
     if not (cert_path.exists() and key_path.exists()):
         return False
     try:
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
-        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        have = {str(a) for a in san.get_values_for_type(x509.IPAddress)}
-    except (ValueError, x509.ExtensionNotFound):
+    except ValueError:
         return False
     left = cert.not_valid_after_utc - dt.datetime.now(dt.timezone.utc)
-    return left > dt.timedelta(days=30) and set(ips) <= have
+    return left > dt.timedelta(days=30) and set(ips) <= set(_cert_ips(cert_path))
 
 
 def server_context(cert_path: Path, key_path: Path) -> ssl.SSLContext:

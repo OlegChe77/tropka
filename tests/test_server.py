@@ -17,6 +17,53 @@ from most.server import Bridge, safe_name
 from most.store import Store
 
 
+class PlainTest(unittest.IsolatedAsyncioTestCase):
+    """Простой вход: http рядом с https."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.store = Store(d / "t.db")
+        ctx = server_context(*ensure_cert(d, ["127.0.0.1"]))
+        self.bridge = Bridge(self.store, d / "in", host="127.0.0.1", port=0, ssl_context=ctx)
+        await self.bridge.start()
+
+    async def asyncTearDown(self):
+        await self.bridge.stop()
+        self.store.close()
+        self.tmp.cleanup()
+
+    async def test_off_by_default(self):
+        self.assertEqual(self.bridge.plain_port, 0)
+        self.assertTrue(self.bridge.pair_url("127.0.0.1").startswith("https://"))
+
+    async def test_qr_login_after_https(self):
+        jar = aiohttp.CookieJar(unsafe=True)
+        async with aiohttp.ClientSession(cookie_jar=jar) as s:
+            async with s.get(self.bridge.pair_url("127.0.0.1"), ssl=False) as r:
+                self.assertEqual(r.status, 200)
+            await self.bridge.set_plain(True)
+            link = self.bridge.pair_url("127.0.0.1")
+            self.assertTrue(link.startswith("http://"))
+            async with s.get(link) as r:
+                self.assertEqual(r.status, 200)
+            async with s.get(self.bridge.url("127.0.0.1") + "api/me") as r:
+                self.assertEqual(r.status, 200)
+            names = {c.key: bool(c["secure"]) for c in jar}
+            self.assertEqual(names, {"most_s": True, "most_p": False})
+
+    async def test_switch_off_closes_port(self):
+        await self.bridge.set_plain(True)
+        url = self.bridge.url("127.0.0.1")
+        await self.bridge.set_plain(False)
+        self.assertTrue(self.bridge.url("127.0.0.1").startswith("https://"))
+        async with aiohttp.ClientSession() as s:
+            with self.assertRaises(aiohttp.ClientConnectorError):
+                await s.get(url)
+        await self.bridge.set_plain(True)  # и снова включается
+        self.assertTrue(self.bridge.plain_port)
+
+
 class BridgeTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
