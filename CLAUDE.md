@@ -32,8 +32,9 @@
 - `most/config.py` — пути, `APP_NAME`: данные `%APPDATA%\Tropka` (старый `%APPDATA%\Most` переносится при первом запуске, если новой папки нет), принятые файлы «Загрузки\Tropka».
 - `most/netutil.py` — сети ПК (`lan_networks()` → `Net(ip, name)`, GetAdaptersAddresses через ctypes); порядок: домашняя сеть, адаптеры без шлюза, VPN.
 - `most/firewall.py` — пустит ли Windows телефон: правило брандмауэра для exe (`netsh … show rule`, без админа), общедоступная ли сеть (PowerShell `Get-NetConnectionProfile`); `fix()` — одним UAC удаляет старые правила exe и правило старого имени «Мост», добавляет разрешающее (частная+домен) и делает сеть частной. В exe проверка при запуске (`MainWindow.check_network`): вопрос «Разрешить» + предупреждение и кнопка в окне QR.
+- `most/updater.py` — самообновление exe (только frozen): `check()` (releases/latest, тихо), `download()` (рядом `Tropka.exe.new`, размер + SHA-256 из `digest`), `install()` = `swap()` (текущий → `.old`) + `launch()`, `cleanup()` при следующем старте. Плашка — `UpdateBar` в `window.py`, замена — `_install_update` в `gui/__init__.py`.
 - `most/web/` — страница телефона (index.html, style.css, app.js), без внешних библиотек. Звуки — Web Audio (синтез), кнопка-динамик, выбор в `localStorage`.
-- `tests/test_server.py`, `tests/test_net.py` (адреса, сертификат, смена сети) — тесты (unittest, без сети).
+- `tests/test_server.py`, `tests/test_net.py` (адреса, сертификат, смена сети), `tests/test_updater.py` — тесты (unittest, без сети).
 - `build.ps1` — сборка `dist\Tropka.exe`; `packaging/most.spec` (что кладём/выкидываем), `packaging/launcher.py` (точка входа), `packaging/make_assets.py` (значок .ico из `tray.icon_image`, свойства файла из `most.__version__` → `build/`).
 - `PHONE_TEST.md` — инструкция для ручной проверки exe с Android/iPhone.
 
@@ -78,6 +79,10 @@ dist\Tropka.exe --host 127.0.0.1 --port 47398          # проверка exe: c
 - `build.ps1` с кириллицей — сохранять в UTF-8 **с BOM** (иначе PowerShell 5.1 читает как ANSI). Edit/Write могут снять BOM.
 - Onefile = два процесса `Tropka.exe` (загрузчик + программа с окном); окно у дочернего. Убивать дочерний — загрузчик сам удалит `%TEMP%\_MEI…`.
 - Exe без консоли: `sys.stdout` = None → `--console` в exe не работает, только `python -m most --console`.
+- Обновление: exe подменять только в самом конце выхода — PyInstaller догружает модули из exe по его пути, после подмены отложенный import прочитает чужие байты. Перед запуском новой версии закрыть QLocalServer (иначе она передаст управление старой и выйдет) и задать `PYINSTALLER_RESET_ENVIRONMENT=1`.
+- Запуск незнакомого exe Windows держит ~15 с (проверка файла), `Popen` всё это время ждёт → установка в потоке, окно с надписью остаётся на экране (`app.exit(0)`: `quit()` закрыл бы окно).
+- Релиз для обновления: тег `vX.Y.Z` = `__version__`, файл ровно `Tropka.exe`, не prerelease. Без `digest` или с другим именем файла обновление не предлагается.
+- Проверка обновления без GitHub: `TROPKA_UPDATE_TEST=http://127.0.0.1:порт` (другие адреса не принимаются), сервер отдаёт `/latest` (JSON как у API) и `/Tropka.exe`; `APPDATA` подменить, порт взять свободный.
 - Exe не подписан: SmartScreen «Windows защитил…» → «Подробнее → Выполнить». Брандмауэр привязан к пути exe: перенос → спросит снова.
 - Окно брандмауэра Windows может не появиться (или «Отмена» → блокирующее правило, оно сильнее разрешающего) — поэтому `firewall.py`. Проверка только в exe: из исходников правило пришлось бы давать python.exe.
 - netsh пишет поля по-английски при кодовой странице 65001 и по-русски при 866 — `parse_rules` понимает оба; правила только UDP (Windows создаёт пару TCP+UDP) не считаются.

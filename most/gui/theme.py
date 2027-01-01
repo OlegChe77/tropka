@@ -19,6 +19,7 @@ I_MUTE = "\ue74f"
 I_CLEAR = "\ue74d"
 I_HEART = "\ueb51"
 I_CONTACT = "\ue724"  # самолётик
+I_CLOSE = "\ue711"
 
 LIGHT = {
     "bg": "#f3f4f6", "surface": "#ffffff", "surface2": "#eceef2", "border": "#dfe2e8",
@@ -96,6 +97,14 @@ QPushButton#contactBtn:hover {{ background: #1b8bc0; }}
 QPushButton#textBtn {{ border: 1px solid {border}; border-radius: 8px; background: {surface};
                        padding: 6px 12px; min-height: 22px; }}
 QPushButton#textBtn:hover {{ background: {hover}; }}
+
+#update {{ background: {out}; border-bottom: 1px solid {out_border}; }}
+QPushButton#updateBtn {{ border: none; border-radius: 8px; background: {accent}; color: {accent_text};
+                         padding: 5px 14px; min-height: 20px; }}
+QPushButton#updateBtn:hover {{ background: {accent}; border: 1px solid {out_border}; }}
+QPushButton#closeBtn {{ font-family: "{icon}"; font-size: 8pt; border: none; border-radius: 6px;
+                        background: transparent; color: {muted}; min-width: 26px; min-height: 26px; }}
+QPushButton#closeBtn:hover {{ background: {hover}; }}
 
 QScrollArea {{ border: none; background: {bg}; }}
 #feed {{ background: {bg}; }}

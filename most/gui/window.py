@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLay
                                QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
                                QWidget)
 
-from .. import firewall
+from .. import firewall, updater
 from ..config import CONTACT_URL, DONATE_URL
 from ..service import BridgeService
 from ..sounds import Sounds
@@ -217,6 +217,44 @@ class QrDialog(QDialog):
         self.adjustSize()
 
 
+class UpdateBar(QFrame):
+    """Плашка под шапкой: «Доступна версия X, обновить?», ход загрузки, ошибка."""
+
+    accepted = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("update")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 6, 8, 6)
+        row.setSpacing(8)
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.go = QPushButton("Обновить")
+        self.go.setObjectName("updateBtn")
+        self.go.setCursor(Qt.PointingHandCursor)
+        self.go.clicked.connect(self.accepted.emit)
+        self.later = _icon_button(theme.I_CLOSE, "Не сейчас", "closeBtn")
+        self.later.clicked.connect(self.hide)
+        row.addWidget(self.text, 1)
+        row.addWidget(self.go)
+        row.addWidget(self.later)
+        self.hide()
+
+    def offer(self, text: str, button: str = "Обновить") -> None:
+        self.text.setText(text)
+        self.go.setText(button)
+        self.go.show()
+        self.later.show()
+        self.show()
+
+    def busy(self, text: str) -> None:
+        self.text.setText(text)
+        self.go.hide()
+        self.later.hide()
+        self.show()
+
+
 class InputEdit(QPlainTextEdit):
     """Поле ввода: Enter — отправить, Shift+Enter — новая строка; растёт до 5 строк."""
 
@@ -249,6 +287,9 @@ class MainWindow(QMainWindow):
     qr_requested = Signal()
     quit_requested = Signal()
     net_checked = Signal(object, bool)  # firewall.Status, после ли исправления
+    update_found = Signal(object)      # updater.Release
+    update_progress = Signal(int)      # проценты
+    update_loaded = Signal(str)        # текст ошибки; пусто — скачано
 
     def __init__(self, service: BridgeService) -> None:
         super().__init__()
@@ -264,6 +305,8 @@ class MainWindow(QMainWindow):
         self._qr_skip: set[int] = set()
         self.net: firewall.Status | None = None
         self._net_busy = False
+        self.release: updater.Release | None = None
+        self.install_update = False  # заменить exe после выхода (делает gui.run())
         self.setWindowTitle("Тропка")
         self.resize(520, 720)
         self.setMinimumSize(380, 480)
@@ -275,6 +318,9 @@ class MainWindow(QMainWindow):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
         col.addWidget(self._header())
+        self.update_bar = UpdateBar()
+        self.update_bar.accepted.connect(self.start_update)
+        col.addWidget(self.update_bar)
         self.feed = FeedView()
         col.addWidget(self.feed, 1)
         col.addWidget(self._composer())
@@ -291,6 +337,10 @@ class MainWindow(QMainWindow):
         self.qr_requested.connect(self.show_qr)
         self.quit_requested.connect(self.quit_app)
         self.net_checked.connect(self.on_net_checked)
+        self.update_found.connect(self.on_update_found)
+        self.update_progress.connect(
+            lambda p: self.update_bar.busy(f"Скачиваю версию {self.release.version}: {p}%"))
+        self.update_loaded.connect(self.on_update_loaded)
         for r in service.store.history():
             self.feed.add_row(r, self.bridge.pc_name)
         self._update_header()
@@ -574,6 +624,63 @@ class MainWindow(QMainWindow):
             self.net_checked.emit(firewall.check(program, ips), True)
 
         threading.Thread(target=work, daemon=True).start()
+
+    # --- обновление программы (только exe, см. updater.py) ---
+
+    def check_update(self) -> None:
+        """Фоном: убрать прежний exe и спросить GitHub. Нет сети — ничего не показываем."""
+        def work() -> None:
+            updater.cleanup(updater.exe_path())
+            if rel := updater.check():
+                self.update_found.emit(rel)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_found(self, rel: updater.Release) -> None:
+        self.release = rel
+        self.update_bar.offer(f"Доступна версия {rel.version}, обновить?")
+
+    def start_update(self) -> None:
+        rel, exe = self.release, updater.exe_path()
+        self.update_bar.busy(f"Скачиваю версию {rel.version}…")
+        last = -1
+
+        def progress(got: int, size: int) -> None:
+            nonlocal last
+            if (p := got * 100 // size) != last:
+                last = p
+                self.update_progress.emit(p)
+
+        def work() -> None:
+            try:
+                updater.download(rel, exe, progress)
+                self.update_loaded.emit("")
+            except updater.UpdateError as e:
+                self.update_loaded.emit(str(e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_loaded(self, error: str) -> None:
+        if error:
+            self.update_bar.offer(f"Не получилось обновить: {error}", "Повторить")
+            return
+        self._restart_when_idle()
+
+    def _restart_when_idle(self) -> None:
+        """Перезапуск оборвал бы передачу файла — ждём её конца."""
+        if self.feed.transfers or self.bridge.sending:
+            self.update_bar.busy("Обновление скачано. Перезапущусь, когда закончится передача файла")
+            QTimer.singleShot(1000, self._restart_when_idle)
+            return
+        # Окно остаётся на экране до запуска новой версии: Windows проверяет
+        # незнакомый exe секунд 15, и всё это время пользователь видел бы пустоту
+        self.install_update = self._quitting = True
+        self.update_bar.busy(f"Устанавливаю версию {self.release.version}. "
+                             "Окно закроется и откроется само, это до минуты")
+        if self._qr:
+            self._qr.close()
+        self.setEnabled(False)
+        QGuiApplication.instance().exit(0)  # quit() закрыл бы окно
 
     # --- окно, трей, выход ---
 

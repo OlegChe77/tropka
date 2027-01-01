@@ -113,6 +113,7 @@ class Bridge:
         self._runner: web.AppRunner | None = None
         self._plain: web.TCPSite | None = None  # простой вход: http на соседнем порту
         self.plain_port = 0
+        self.sending = 0  # сколько файлов телефоны качают прямо сейчас
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: list[tuple[int, asyncio.Queue]] = []  # открытые ленты: (устройство, очередь)
         downloads.mkdir(parents=True, exist_ok=True)
@@ -371,6 +372,7 @@ class Bridge:
         self._tell(dev, {"type": "dl", "id": hid, "state": "start", "done": 0, "total": total})
         loop = asyncio.get_running_loop()
         done, last = 0, time.monotonic()
+        self.sending += 1
         try:
             with open(path, "rb") as f:
                 while chunk := await loop.run_in_executor(None, f.read, CHUNK):
@@ -386,6 +388,8 @@ class Bridge:
             self._tell(dev, {"type": "dl", "id": hid, "state": "error",
                              "error": "Скачивание оборвалось"})
             raise
+        finally:
+            self.sending -= 1
         self._tell(dev, {"type": "dl", "id": hid, "state": "done", "done": total, "total": total})
         self._delivered(row, device)
         return resp
