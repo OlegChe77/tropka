@@ -30,7 +30,8 @@ class BridgeService:
         self.store = Store(self.data_dir / "most.db")
         self.events = Events()
         self.bridge = Bridge(self.store, downloads or config.downloads_dir(), self.events,
-                             host=host, port=port, ssl_context=ctx, pc_name=config.pc_name())
+                             host=host, port=port, ssl_context=ctx, pc_name=config.pc_name(),
+                             outbox=self.data_dir / "outbox")
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop: asyncio.Event | None = None

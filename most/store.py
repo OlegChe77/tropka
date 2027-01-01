@@ -87,6 +87,10 @@ class Store:
     def touch_device(self, device_id: int) -> None:
         self._run("UPDATE devices SET last_seen=? WHERE id=?", (time.time(), device_id))
 
+    def device_name(self, device_id: int) -> str | None:
+        row = self._run("SELECT name FROM devices WHERE id=?", (device_id,)).fetchone()
+        return row["name"] if row else None
+
     def forget_old_devices(self, max_age: float) -> None:
         self._run("DELETE FROM devices WHERE last_seen<?", (time.time() - max_age,))
 
@@ -111,6 +115,11 @@ class Store:
             (limit,),
         ).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    def offered_paths(self) -> list[str]:
+        """Пути всех файлов, отправленных с ПК (чтобы не удалить нужный архив папки)."""
+        rows = self._run("SELECT path FROM history WHERE direction='out' AND kind='file'")
+        return [r["path"] for r in rows.fetchall()]
 
     def clear_history(self) -> None:
         """Очистить ленту у всех. Файлы на дисках не трогаем."""

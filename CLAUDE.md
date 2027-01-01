@@ -14,18 +14,21 @@
 
 Репозиторий https://github.com/OlegChe77/tropka (ветка main; `gh` — `C:\Users\user\tools\gh\bin\gh.exe`). `README.md` со скриншотами `docs/window.png`, `docs/qr.png` (делаются через `win.grab()`, имя ПК подменять `config.pc_name`). Соседний «Тропка Онлайн» (`..\Tropka Online`, телефон↔телефон) в README — только ссылкой на сайт.
 
-Потом: общий буфер, «Отправить на телефон» в проводнике, автосортировка, сгорающие ссылки. Отдельный проект: телефон↔телефон через WebRTC.
+Потом: общий буфер, автосортировка, сгорающие ссылки. Отдельный проект: телефон↔телефон через WebRTC.
 
 ## Файлы
 - `most/__main__.py` — запуск: по умолчанию окно (`gui.run`), `--console` — консоль (QR в терминале + `%APPDATA%\Tropka\qr.png`, строка: путь → файл, иначе текст). Файлы-аргументы уходят на телефон.
 - `most/service.py` — `BridgeService`: Store + Events + Bridge, сервер в своём потоке с asyncio-циклом; `start()` ждёт запуска, `stop()`; `nets`/`ips` — адреса для QR, `refresh_nets()` — перечитать (окно QR зовёт каждые 3 с) и обновить сертификат на ходу; `set_plain()` — простой вход.
 - `most/gui/__init__.py` — `run()`: QApplication, один экземпляр (QLocalServer `tropka-<user>`: второй запуск передаёт файлы первому и выходит), трей, тема.
 - `most/gui/window.py` — `MainWindow` (шапка, лента, поле, перетаскивание, «Буфер»: файлы/картинка/текст), `QrDialog` (QR, PIN, «Новый PIN»), `EventRelay` (события → Qt-сигнал).
+- `most/gui/sendto.py` — `SendTo`: ярлык «Тропка.lnk» в папке SendTo (`QFile.link`), включено = ярлык есть; `refresh()` при запуске правит путь после переноса exe. Только в exe.
 - `most/gui/feed.py` — `FeedView`, пузыри `TextBubble`/`FileBubble` (ход передачи, «Открыть», «Показать в папке», «Копировать»), разделители дат.
 - `most/gui/theme.py` — цвета светлой/тёмной темы, QSS, значки Segoe MDL2 Assets. `MOST_THEME=dark|light` — принудительно.
 - `most/sounds.py` — звуки ПК (winsound, `most/sounds/*.wav`: online/file/text/delivered), вкл/выкл в `%APPDATA%\Tropka\settings.json`; кнопка-динамик в шапке окна. WAV делает `packaging/make_sounds.py`.
 - `most/gui/tray.py` — значок в трее (pystray, свой поток): «Открыть», «Показать QR», «Помощь проекту», «Контакты», «Выход»; картинка значка (PIL).
 - `most/server.py` — `Bridge`: PIN, сессии-cookie, API (`/api/upload` PUT, `/api/text`, `/api/feed`, `/api/clear` POST, `/api/events` SSE, `/api/file/{id}`, `?view=1` — «Открыть» в браузере), `offer_file/offer_text/clear_feed` (из любого потока), `online_devices()`.
+  `offer(path, device_id)` — файл или папка; `offer_folder` пакует в фоне (`pack_started/progress/skipped/failed`, `cancel_pack`), `/api/zip?ids=` — «Скачать всё».
+- `most/zips.py` — `scan_folder/pack_folder` (архив папки на диск, без сжатия), `ZipStream` (ZIP потоком), `unique_names`.
 - `most/certs.py` — самоподписанный сертификат (EC P-256, SAN с IP ПК).
 - `most/store.py` — SQLite: `devices` (хэш токена), `history` (лента: in — с телефона, out — с ПК), `deliveries` (кто что забрал), `meta` (`history_floor`); `pending_for` — очередь «на телефон»; `clear_history`.
 - `most/events.py` — шина событий (`device_joined/online/offline`, `upload_*`, `file_received`, `text_received`, `file_offered`, `text_offered`, `delivered`, `feed_cleared`).
@@ -33,6 +36,7 @@
 - `most/netutil.py` — сети ПК (`lan_networks()` → `Net(ip, name)`, GetAdaptersAddresses через ctypes); порядок: домашняя сеть, адаптеры без шлюза, VPN.
 - `most/firewall.py` — пустит ли Windows телефон: правило брандмауэра для exe (`netsh … show rule`, без админа), общедоступная ли сеть (PowerShell `Get-NetConnectionProfile`); `fix()` — одним UAC удаляет старые правила exe и правило старого имени «Мост», добавляет разрешающее (частная+домен) и делает сеть частной. В exe проверка при запуске (`MainWindow.check_network`): вопрос «Разрешить» + предупреждение и кнопка в окне QR.
 - `most/web/` — страница телефона (index.html, style.css, app.js), без внешних библиотек. Звуки — Web Audio (синтез), кнопка-динамик, выбор в `localStorage`.
+- `tests/test_folders.py` — папки, «Скачать всё», адресат; `tests/test_window.py` — окно (offscreen, без звука) и ярлык SendTo во временной папке.
 - `tests/test_server.py`, `tests/test_net.py` (адреса, сертификат, смена сети) — тесты (unittest, без сети).
 - `build.ps1` — сборка `dist\Tropka.exe`; `packaging/most.spec` (что кладём/выкидываем), `packaging/launcher.py` (точка входа), `packaging/make_assets.py` (значок .ico из `tray.icon_image`, свойства файла из `most.__version__` → `build/`).
 - `PHONE_TEST.md` — инструкция для ручной проверки exe с Android/iPhone.
@@ -94,4 +98,9 @@ dist\Tropka.exe --host 127.0.0.1 --port 47398          # проверка exe: c
 - После очистки id истории не начинаются с 1: SQLite без AUTOINCREMENT взял бы max+1 → `meta.history_floor`, id в `add_history` задаётся явно. Иначе старое «скачано» и открытые страницы спутали бы новые элементы со старыми.
 - QR-окно закрывается само, когда подключился телефон (`device_joined` или `device_online`), кроме тех, что были на связи при открытии QR (`_qr_skip`): их переподключение — не повод.
 - «Помощь проекту» → https://dalink.to/olegche (`config.DONATE_URL`): сердце в шапке окна, пункт меню трея, кнопка внизу страницы телефона (`index.html`, `target=_blank`).
-- Имена файлов — только латиницей: exe `Tropka.exe` (`most.spec`, `OriginalFilename` в `make_assets.py`), принятые файлы в «Загрузки\Tropka». По-русски — только тексты интерфейса и имя правила брандмауэра «Тропка».
+- Архивы папок: `%APPDATA%\Tropka\outbox\<id упаковки>\Имя.zip`. `_clean_outbox()` удаляет те, которых нет в истории: при запуске, очистке ленты и в конце каждого скачивания (скачиваемый файл Windows удалить не даёт).
+- Потоковый ZIP: размеры идут после данных, а «stored» с такими записями часть распаковщиков Android не открывает → метод deflate уровня 0 (`ZipInfo._compresslevel`, не наследуется от архива). Не менять на ZIP_STORED.
+- «Скачать всё»: доставленными файлы отмечаются все разом после `write_eof` всего архива — оборванный ZIP браузер выбрасывает. Ход — SSE `{"type":"zip", ids, state}`; на странице `batch`, у файлов состояние `zip`.
+- Получатель (`MainWindow.target`): выбранный телефон отключился — выбор не сбрасывать на «Всем», иначе личное уйдёт всем. Список виден при двух телефонах на связи или пока выбран конкретный.
+- Cookie не различают порты: два тестовых сервера на 127.0.0.1 в одном браузере выбивают друг у друга вход (401) → открывать через разные имена, например `http://a.localhost:порт`.
+- Имена файлов — только латиницей (кроме ярлыка «Тропка.lnk»: его имя и есть надпись в меню «Отправить»): exe `Tropka.exe` (`most.spec`, `OriginalFilename` в `make_assets.py`), принятые файлы в «Загрузки\Tropka». По-русски — только тексты интерфейса и имя правила брандмауэра «Тропка».

@@ -19,6 +19,8 @@ const shown = new Map(); // id элемента ленты -> <li>
 const unseen = new Set();
 const downloads = new Map(); // id файла с ПК -> состояние скачивания
 const DL_WAIT_MS = 15000;    // столько ждём, что браузер начнёт скачивать
+const ZIP_STALL_MS = 30000;  // нет вестей об архиве — считаем, что скачивание оборвалось
+let batch = null;            // «Скачать всё»: {files, t0, timer}, пока архив скачивается
 const IOS = /iPhone|iPad/.test(navigator.userAgent);
 const IS_PHONE = IOS || /Android/.test(navigator.userAgent);
 const SAVED_TO = IOS ? "в «Файлы» → «Загрузки»" : "в «Загрузки» телефона";
@@ -85,6 +87,8 @@ function listen() {
       if (msg.item.who !== "me") beep("in");
     } else if (msg.type === "dl") {
       onDownload(msg);
+    } else if (msg.type === "zip") {
+      onZip(msg);
     } else if (msg.type === "clear") {
       clearFeed();
     }
@@ -126,7 +130,9 @@ async function loadFeed() {
       // пока не было связи, скачивание могло закончиться — сообщение о нём потерялось
       const d = downloads.get(item.id);
       if (d && item.delivered && (d.state === "wait" || d.state === "run")) dlDone(d, true);
+      if (d && item.delivered && (d.state === "zip" || (d.state === "error" && !d.gone))) dlDone(d, false);
     }
+    if (batch && batch.files.length && batch.files.every((d) => d.state === "done")) zipEnd("✓ Архив сохранён " + SAVED_TO);
   } catch (_) {}
 }
 
@@ -139,6 +145,7 @@ function addItem(it) {
   const info = el("div", "item-info");
   const from = it.who === "me" ? "Вы" : it.sender;
   const parts = [from, when(it.ts)];
+  if (it.personal) parts.push("только вам");
   li.append(name, info);
 
   if (it.kind === "text") {
@@ -184,6 +191,7 @@ function addItem(it) {
     unseen.add(it.id);
     updateTitle();
   }
+  updateAll();
 }
 
 function showEmpty() {
@@ -210,9 +218,12 @@ function clearFeed() {
   const keep = new Set([current, ...queue].filter(Boolean).map((i) => i.el));
   for (const li of [...$("#list").children]) if (!keep.has(li)) li.remove();
   for (const d of downloads.values()) clearTimeout(d.timer);
+  if (batch) clearTimeout(batch.timer);
+  batch = null;
   shown.clear();
   downloads.clear();
   unseen.clear();
+  updateAll();
   updateTitle();
   showEmpty();
 }
@@ -241,6 +252,7 @@ function dlInfo(d, text, cls) {
 }
 
 function dlStart(d) {
+  d.zip = false;
   seen(d.it.id);
   d.state = "wait";
   d.bar.hidden = false;
@@ -254,17 +266,22 @@ function dlStart(d) {
       dlFail(d, "Скачивание не началось. Если браузер спрашивает, скачать ли файл, — разрешите, или нажмите «Повторить».");
     }
   }, DL_WAIT_MS);
+  updateAll();
 }
 
 function onDownload(msg) {
   const d = downloads.get(msg.id);
   if (!d) return;
   if (msg.state === "done") return dlDone(d, true);
-  if (msg.state === "error") return dlFail(d, msg.error + ". Нажмите «Повторить».");
+  if (msg.state === "error") {
+    d.gone = !!msg.gone;
+    return dlFail(d, msg.error + (d.gone ? "" : ". Нажмите «Повторить»."));
+  }
   // start / progress
   clearTimeout(d.timer);
   if (d.state !== "run") {
     d.state = "run";
+    updateAll();
     d.t0 = performance.now();
     d.bar.hidden = false;
     dlButtons(d, []);
@@ -285,12 +302,13 @@ function dlDone(d, fresh) {
   if (d.it.view) buttons.push(viewLink(d));
   buttons.push(dlLink(d, "Ещё раз", false));
   dlButtons(d, buttons);
-  const saved = fresh ? "✓ Сохранено " + SAVED_TO : d.base + " · скачано " + SAVED_TO;
+  const saved = fresh ? "✓ Сохранено " + SAVED_TO : d.base + " · скачано " + (d.zip ? "в общем архиве" : SAVED_TO);
   dlInfo(d, IS_PHONE ? saved + ". " + FOLDER_HINT : saved, "ok");
   if (fresh) {
     toast("✓ Сохранено " + SAVED_TO + ": " + d.it.name);
     beep("done");
   }
+  updateAll();
 }
 
 function viewLink(d) {
@@ -309,6 +327,93 @@ function dlFail(d, text) {
   dlButtons(d, [dlLink(d, "Повторить", true)]);
   dlInfo(d, text, "err");
   toast("Не скачалось: " + d.it.name, true);
+  updateAll();
+}
+
+// ---------- «Скачать всё» ----------
+// Сервер отдаёт один ZIP на ходу и шлёт сообщения "zip" с номерами файлов в нём.
+// «Скачано» у файлов появляется, только когда архив отдан целиком.
+
+const freshFiles = () => [...downloads.values()].filter((d) =>
+  d.it.who === "pc" && !d.gone && (d.state === "idle" || d.state === "error"));
+
+function updateAll() {
+  if (batch) return;  // идёт скачивание — там свой текст и полоса
+  const files = freshFiles();
+  $("#all").hidden = files.length < 2;
+  $("#all-link").hidden = false;
+  $("#all-info").hidden = $("#all-bar").hidden = true;
+  const total = files.reduce((n, d) => n + (d.it.size || 0), 0);
+  $("#all-link").textContent = "Скачать всё (" + files.length + ") · " + size(total);
+  $("#all-link").href = "/api/zip?ids=" + files.map((d) => d.it.id).join(",");
+}
+
+$("#all-link").addEventListener("click", (e) => {
+  const files = freshFiles();
+  if (batch || !files.length) return e.preventDefault();
+  zipBegin(files, "Запрашиваю архив у компьютера…");
+  batch.timer = setTimeout(() => zipFail(files,
+    "Скачивание не началось. Если браузер спрашивает, скачать ли файл, — разрешите, или попробуйте ещё раз"),
+    DL_WAIT_MS);
+});
+
+function zipBegin(files, text) {
+  if (batch) clearTimeout(batch.timer);
+  batch = { files, t0: performance.now(), timer: 0 };
+  for (const d of files) {
+    clearTimeout(d.timer);
+    seen(d.it.id);
+    d.state = "zip";
+    d.bar.hidden = true;
+    dlButtons(d, []);
+    dlInfo(d, d.base + " · в общем архиве");
+  }
+  $("#all").hidden = $("#all-info").hidden = $("#all-bar").hidden = false;
+  $("#all-bar").firstChild.style.width = "0";
+  $("#all-info").textContent = text;
+  // ссылку прячем после клика: иначе браузер может не начать скачивание
+  setTimeout(() => { if (batch) $("#all-link").hidden = true; }, 0);
+}
+
+function onZip(msg) {
+  const files = msg.ids.map((id) => downloads.get(id)).filter(Boolean);
+  if (msg.state === "done") {
+    for (const d of files) {
+      d.zip = true;
+      dlDone(d, false);
+    }
+    return zipEnd(files.length && "✓ Сохранено " + SAVED_TO + ": " + msg.name);
+  }
+  if (msg.state === "error") return zipFail(files, msg.error);
+  if (!files.length) return;
+  // start / progress; архив мог начаться до перезагрузки страницы
+  if (!batch || msg.state === "start") zipBegin(files, "");
+  clearTimeout(batch.timer);
+  batch.files = files;
+  batch.timer = setTimeout(() => zipFail(files, "Нет вестей от компьютера"), ZIP_STALL_MS);
+  const sec = (performance.now() - batch.t0) / 1000;
+  const speed = sec > 0.5 && msg.done ? " · " + size(msg.done / sec) + "/с" : "";
+  $("#all-bar").firstChild.style.width = (msg.total ? Math.min(100, msg.done / msg.total * 100) : 0) + "%";
+  $("#all-info").textContent = "Скачивается архив: " + size(msg.done) + " из " + size(msg.total) + speed;
+}
+
+function zipEnd(text) {
+  if (batch) clearTimeout(batch.timer);
+  batch = null;
+  updateAll();
+  if (!text) return;
+  toast(text);
+  beep("done");
+}
+
+function zipFail(files, text) {
+  for (const d of files) {
+    d.state = "error";
+    dlButtons(d, [dlLink(d, "Скачать", true)]);
+    dlInfo(d, d.base);
+  }
+  zipEnd("");
+  toast("Архив не скачался: " + text, true);
 }
 
 function seen(id) {

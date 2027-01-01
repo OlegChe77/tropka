@@ -146,6 +146,9 @@ h2 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 28px 0 10px
 .acts { display: flex; gap: 6px; }
 .acts:empty { display: none; }
 
+/* «Скачать всё» над лентой */
+.all { display: grid; gap: 8px; margin-bottom: 12px; }
+
 /* всплывающая плашка */
 #toast {
   position: fixed; left: 50%; transform: translateX(-50%);

@@ -59,14 +59,16 @@ def _action(text: str, slot) -> QPushButton:
 class Bubble(QFrame):
     """Пузырь сообщения. outgoing — отправлено с ПК (справа)."""
 
-    def __init__(self, outgoing: bool, sender: str, ts: float) -> None:
+    def __init__(self, outgoing: bool, sender: str, ts: float, to: str | None = None) -> None:
         super().__init__()
         self.setObjectName("bubbleOut" if outgoing else "bubbleIn")
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(12, 8, 12, 6)
         self.box.setSpacing(4)
-        meta = QLabel(f"{sender} · {datetime.fromtimestamp(ts):%H:%M}")
+        who = f"{sender} → {to}" if to else sender  # to — только если отправлено не всем
+        meta = QLabel(f"{who} · {datetime.fromtimestamp(ts):%H:%M}")
+        meta.setTextFormat(Qt.PlainText)
         meta.setObjectName("meta")
         self.box.addWidget(meta)
 
@@ -86,8 +88,9 @@ class Bubble(QFrame):
 
 
 class TextBubble(Bubble):
-    def __init__(self, outgoing: bool, sender: str, ts: float, text: str) -> None:
-        super().__init__(outgoing, sender, ts)
+    def __init__(self, outgoing: bool, sender: str, ts: float, text: str,
+                 to: str | None = None) -> None:
+        super().__init__(outgoing, sender, ts, to)
         self.text = text
         body = QLabel(_URL.sub(r'<a href="\1">\1</a>', html.escape(text)).replace("\n", "<br>"))
         body.setObjectName("body")
@@ -119,8 +122,8 @@ class FileBubble(Bubble):
     """Файл: идёт передача (полоса) → готов (Открыть / Показать в папке) или ошибка."""
 
     def __init__(self, outgoing: bool, sender: str, ts: float, name: str,
-                 size: int | None, path: str | None = None) -> None:
-        super().__init__(outgoing, sender, ts)
+                 size: int | None, path: str | None = None, to: str | None = None) -> None:
+        super().__init__(outgoing, sender, ts, to)
         self.outgoing = outgoing
         self.size = size
         self.path = path
@@ -147,7 +150,10 @@ class FileBubble(Bubble):
         self.box.addWidget(self.bar)
         self.open_btn = _action("Открыть", lambda: open_file(self.path))
         self.folder_btn = _action("Показать в папке", lambda: show_in_folder(self.path))
-        self.actions(self.open_btn, self.folder_btn)
+        self.cancel_btn = _action("Отменить", lambda: self.on_cancel())
+        self.cancel_btn.hide()
+        self.on_cancel = lambda: None  # ставит окно для упаковки папки
+        self.actions(self.open_btn, self.folder_btn, self.cancel_btn)
         self.name.setText(name)
         self.set_done(path, delivered=None)
 
@@ -169,6 +175,13 @@ class FileBubble(Bubble):
         self.info.style().unpolish(self.info)
         self.info.style().polish(self.info)
 
+    def set_packing(self, done: int, total: int) -> None:
+        """Папка собирается в архив; пока размер не посчитан, total = 0."""
+        self.set_progress(done, total)
+        self.cancel_btn.show()
+        self._set_info(f"Упаковываю папку: {human_size(done)} из {human_size(total)}"
+                       if total else "Упаковываю папку…")
+
     def set_progress(self, done: int, total: int) -> None:
         self.bar.show()
         self.bar.setValue(int(done * 1000 / total) if total else 0)
@@ -180,6 +193,7 @@ class FileBubble(Bubble):
                  device: str | None = None) -> None:
         self.path = path
         self.bar.hide()
+        self.cancel_btn.hide()
         exists = bool(path) and Path(path).is_file()
         self.open_btn.setVisible(exists)
         self.folder_btn.setVisible(exists)
@@ -200,7 +214,8 @@ class FileBubble(Bubble):
         self.bar.hide()
         self.open_btn.hide()
         self.folder_btn.hide()
-        self._set_info(f"Не принят: {reason}", "bad")
+        self.cancel_btn.hide()
+        self._set_info(f"{'Не отправлено' if self.outgoing else 'Не принят'}: {reason}", "bad")
 
 
 class FeedView(QScrollArea):
@@ -279,9 +294,10 @@ class FeedView(QScrollArea):
     def add_row(self, r: dict, pc_name: str) -> None:
         out = r["direction"] == "out"
         sender = pc_name if out else (r["device"] or "Телефон")
+        to = (r["device"] or "один телефон") if out and r["device_id"] is not None else None
         if r["kind"] == "text":
-            self.add(TextBubble(out, sender, r["ts"], r["text"] or ""), out, r["ts"], r["id"])
+            self.add(TextBubble(out, sender, r["ts"], r["text"] or "", to), out, r["ts"], r["id"])
         else:
-            b = FileBubble(out, sender, r["ts"], r["name"] or "файл", r["size"], r["path"])
+            b = FileBubble(out, sender, r["ts"], r["name"] or "файл", r["size"], r["path"], to)
             b.set_done(r["path"], delivered=bool(r.get("delivered")))
             self.add(b, out, r["ts"], r["id"])
