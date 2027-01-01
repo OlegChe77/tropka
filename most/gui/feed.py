@@ -6,13 +6,17 @@ import os
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 
-from PySide6.QtCore import QFileInfo, QSize, Qt, QTimer
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QFileIconProvider, QFrame, QHBoxLayout, QLabel, QProgressBar,
-                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtCore import QFileInfo, QObject, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QGuiApplication, QImage, QImageReader, QPainter,
+                           QPainterPath)
+from PySide6.QtWidgets import (QFileIconProvider, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+
+from . import theme
 
 BUBBLE_WIDTH = 440
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
@@ -48,12 +52,143 @@ def show_in_folder(path: str) -> None:
     subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
 
 
-def _action(text: str, slot) -> QPushButton:
+def _action(text: str, slot, name: str = "action") -> QPushButton:
     b = QPushButton(text)
-    b.setObjectName("action")
+    b.setObjectName(name)
     b.setCursor(Qt.PointingHandCursor)
     b.clicked.connect(slot)
     return b
+
+
+class Trail(QWidget):
+    """Точечная «тропка»: вся одного цвета или пройденная на долю part (ход передачи)."""
+
+    def __init__(self, color: str = "trail", dot: float = 2, step: int = 10) -> None:
+        super().__init__()
+        self.color, self.dot, self.step = color, dot, step
+        self.part: float | None = None
+        self.setFixedHeight(int(dot * 2) + 2)
+
+    def set_part(self, part: float) -> None:
+        self.part = part
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        c = theme.colors()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        n = max(1, self.width() // self.step)
+        left = (self.width() - (n - 1) * self.step) / 2
+        for i in range(n):
+            passed = self.part is not None and i < round(self.part * n)
+            p.setBrush(QColor(c["accent" if passed else self.color]))
+            p.drawEllipse(QRectF(left + i * self.step - self.dot, self.height() / 2 - self.dot,
+                                 self.dot * 2, self.dot * 2))
+        p.end()
+
+
+class DaySeparator(QWidget):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 6, 0, 4)
+        row.setSpacing(10)
+        label = QLabel(text)
+        label.setObjectName("dateSep")
+        row.addWidget(Trail(dot=1.5), 1)
+        row.addWidget(label)
+        row.addWidget(Trail(dot=1.5), 1)
+
+
+PIC_TYPES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+PIC_MAX = 60 * 1024 * 1024
+PIC_HEIGHT = 140
+
+
+class _Pics(QObject):
+    """Миниатюры читаются в фоне: в истории может быть две сотни фото."""
+
+    ready = Signal(str, QImage)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pool = ThreadPoolExecutor(2, "tropka-pic")
+
+    def load(self, path: str) -> None:
+        self.pool.submit(self._read, path)
+
+    def _read(self, path: str) -> None:
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)  # фото с телефона повёрнуты меткой EXIF
+        size = reader.size()
+        if size.isValid() and max(size.width(), size.height()) > 1000:
+            reader.setScaledSize(size.scaled(1000, 1000, Qt.KeepAspectRatio))
+        image = reader.read()
+        try:
+            self.ready.emit(path, image)
+        except RuntimeError:  # программа закрывается
+            pass
+
+
+_pics: _Pics | None = None
+
+
+def pics() -> _Pics:
+    global _pics
+    if _pics is None:
+        _pics = _Pics()
+    return _pics
+
+
+class Picture(QWidget):
+    """Миниатюра во всю ширину пузыря; щелчок открывает файл."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.path = ""
+        self.image: QImage | None = None
+        self.setFixedHeight(PIC_HEIGHT)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Открыть")
+        self.hide()
+
+    def load(self, path: str) -> None:
+        if path == self.path:
+            return
+        self.path = path
+        self.show()
+        pics().ready.connect(self._ready)
+        pics().load(path)
+
+    def _ready(self, path: str, image: QImage) -> None:
+        if path != self.path:
+            return
+        pics().ready.disconnect(self._ready)
+        if image.isNull():
+            self.hide()
+            return
+        self.image = image
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton and Path(self.path).is_file():
+            open_file(self.path)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        box = QRectF(self.rect())
+        clip = QPainterPath()
+        clip.addRoundedRect(box, 10, 10)
+        p.setClipPath(clip)
+        p.fillRect(box, QColor(theme.colors()["soft"]))
+        if self.image:
+            w, h = self.image.width(), self.image.height()
+            k = max(box.width() / w, box.height() / h)  # заполнить, лишнее обрезать
+            p.drawImage(QRectF((box.width() - w * k) / 2, (box.height() - h * k) / 2, w * k, h * k),
+                        self.image)
+        p.end()
 
 
 class Bubble(QFrame):
@@ -61,28 +196,34 @@ class Bubble(QFrame):
 
     def __init__(self, outgoing: bool, sender: str, ts: float) -> None:
         super().__init__()
+        self.outgoing = outgoing
         self.setObjectName("bubbleOut" if outgoing else "bubbleIn")
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         self.box = QVBoxLayout(self)
-        self.box.setContentsMargins(12, 8, 12, 6)
-        self.box.setSpacing(4)
-        meta = QLabel(f"{sender} · {datetime.fromtimestamp(ts):%H:%M}")
-        meta.setObjectName("meta")
-        self.box.addWidget(meta)
+        self.box.setContentsMargins(12, 10, 12, 8)
+        self.box.setSpacing(6)
+        clock = f"{datetime.fromtimestamp(ts):%H:%M}"
+        self.meta = QLabel(clock if outgoing else f"{sender} · {clock}")
+        self.meta.setObjectName("meta")
+        self.meta.setTextFormat(Qt.PlainText)
 
     def fit(self, width: int) -> None:
         """Ширина пузыря зависит от ширины окна."""
         self.setMaximumWidth(width)
 
-    def actions(self, *buttons: QPushButton) -> QHBoxLayout:
+    def add_meta(self, *before: QWidget) -> None:
+        """Нижняя строка: кнопки (если есть), кто и когда прислал."""
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(2)
-        for b in buttons:
-            row.addWidget(b)
-        row.addStretch(1)
+        row.setSpacing(8)
+        for w in before:
+            row.addWidget(w)
+        if self.outgoing:
+            row.insertStretch(len(before), 1)
+        row.addWidget(self.meta)
+        if not self.outgoing:
+            row.addStretch(1)
         self.box.addLayout(row)
-        return row
 
 
 class TextBubble(Bubble):
@@ -97,8 +238,8 @@ class TextBubble(Bubble):
         body.setOpenExternalLinks(True)
         self.body = body
         self.box.addWidget(body)
-        self.copy_btn = _action("Копировать", self.copy)
-        self.actions(self.copy_btn)
+        self.copy_btn = _action("Копировать", self.copy, "link")
+        self.add_meta(self.copy_btn)
 
     def fit(self, width: int) -> None:
         super().fit(width)
@@ -121,9 +262,10 @@ class FileBubble(Bubble):
     def __init__(self, outgoing: bool, sender: str, ts: float, name: str,
                  size: int | None, path: str | None = None) -> None:
         super().__init__(outgoing, sender, ts)
-        self.outgoing = outgoing
         self.size = size
         self.path = path
+        self.pic = Picture()
+        self.box.addWidget(self.pic)
         row = QHBoxLayout()
         row.setSpacing(10)
         self.icon = QLabel()
@@ -134,20 +276,26 @@ class FileBubble(Bubble):
         self.name = QLabel()
         self.name.setObjectName("fileName")
         self.name.setWordWrap(True)
+        self.name.setTextFormat(Qt.PlainText)
         self.info = QLabel()
         self.info.setObjectName("fileInfo")
+        self.info.setWordWrap(True)
         col.addWidget(self.name)
         col.addWidget(self.info)
         row.addLayout(col, 1)
         self.box.addLayout(row)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setRange(0, 1000)
+        self.bar = Trail(dot=2.5, step=11)
         self.bar.hide()
         self.box.addWidget(self.bar)
         self.open_btn = _action("Открыть", lambda: open_file(self.path))
-        self.folder_btn = _action("Показать в папке", lambda: show_in_folder(self.path))
-        self.actions(self.open_btn, self.folder_btn)
+        self.folder_btn = _action("В папке", lambda: show_in_folder(self.path))
+        self.folder_btn.setToolTip("Показать файл в папке")
+        acts = QHBoxLayout()
+        acts.setSpacing(8)
+        acts.addWidget(self.open_btn, 1)
+        acts.addWidget(self.folder_btn, 1)
+        self.box.addLayout(acts)
+        self.add_meta()
         self.name.setText(name)
         self.set_done(path, delivered=None)
 
@@ -171,7 +319,7 @@ class FileBubble(Bubble):
 
     def set_progress(self, done: int, total: int) -> None:
         self.bar.show()
-        self.bar.setValue(int(done * 1000 / total) if total else 0)
+        self.bar.set_part(done / total if total else 0)
         self._set_info(f"{human_size(done)} из {human_size(total)}")
         self.open_btn.hide()
         self.folder_btn.hide()
@@ -184,6 +332,10 @@ class FileBubble(Bubble):
         self.open_btn.setVisible(exists)
         self.folder_btn.setVisible(exists)
         self._set_icon()
+        if exists and Path(path).suffix.lower() in PIC_TYPES and (self.size or 0) <= PIC_MAX:
+            self.pic.load(path)
+        elif not exists:
+            self.pic.hide()
         size = human_size(self.size)
         if not exists and path:
             self._set_info(f"{size} · файла больше нет", "bad")
@@ -206,6 +358,8 @@ class FileBubble(Bubble):
 class FeedView(QScrollArea):
     """Прокручиваемая лента; новые сообщения внизу."""
 
+    changed = Signal()  # лента стала пустой или перестала быть пустой
+
     def __init__(self) -> None:
         super().__init__()
         self.setWidgetResizable(True)
@@ -221,8 +375,7 @@ class FeedView(QScrollArea):
         self.box.setContentsMargins(16, 12, 16, 12)
         self.box.setSpacing(8)
         self.box.addStretch(1)
-        self.empty = QLabel("Здесь появятся файлы и сообщения.\n"
-                            "Нажмите QR вверху и наведите камеру телефона.")
+        self.empty = QLabel("Телефон подключён.\nПеретащите сюда файлы или напишите сообщение.")
         self.empty.setObjectName("empty")
         self.empty.setAlignment(Qt.AlignCenter)
         self.box.addWidget(self.empty)
@@ -233,6 +386,7 @@ class FeedView(QScrollArea):
         self.items: dict[int, Bubble] = {}          # сообщения по id в истории
         self._stick = True
         self.bubbles: list[Bubble] = []
+        self.changed.emit()
 
     def _bubble_width(self) -> int:
         return min(BUBBLE_WIDTH, int(self.viewport().width() * 0.8))
@@ -257,9 +411,7 @@ class FeedView(QScrollArea):
         day = datetime.fromtimestamp(ts or time.time()).date()
         if day != self._last_day:
             self._last_day = day
-            sep = QLabel(day_label(day))
-            sep.setObjectName("dateSep")
-            self.box.addWidget(sep, 0, Qt.AlignHCenter)
+            self.box.addWidget(DaySeparator(day_label(day)))
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         if outgoing:
@@ -272,6 +424,8 @@ class FeedView(QScrollArea):
         self.bubbles.append(bubble)
         if item is not None:
             self.items[item] = bubble
+        if len(self.bubbles) == 1:
+            self.changed.emit()
         return bubble
 
     # --- из истории и событий ---

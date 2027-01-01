@@ -9,18 +9,18 @@ from datetime import datetime
 from pathlib import Path
 
 import qrcode
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
-                               QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
-                               QWidget)
+                               QLayout, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+                               QPushButton, QScrollArea, QVBoxLayout, QWidget, QWidgetAction)
 
 from .. import firewall, updater
 from ..config import CONTACT_URL, DONATE_URL
 from ..service import BridgeService
 from ..sounds import Sounds
 from . import theme
-from .feed import FeedView, FileBubble, TextBubble
+from .feed import FeedView, FileBubble, TextBubble, Trail
 
 
 class EventRelay(QObject):
@@ -37,6 +37,7 @@ def _icon_button(glyph: str, tip: str, name: str = "iconBtn") -> QPushButton:
     b.setObjectName(name)
     b.setToolTip(tip)
     b.setCursor(Qt.PointingHandCursor)
+    b.setFocusPolicy(Qt.TabFocus)  # щелчок не уводит курсор из поля ввода
     return b
 
 
@@ -79,56 +80,73 @@ def net_problem(status: firewall.Status) -> str:
     return " ".join(parts)
 
 
-class QrDialog(QDialog):
-    """QR и PIN для входа с телефона."""
+def _link(text: str, tip: str, slot) -> QPushButton:
+    b = QPushButton(text)
+    b.setObjectName("link")
+    b.setToolTip(tip)
+    b.setCursor(Qt.PointingHandCursor)
+    b.clicked.connect(slot)
+    return b
+
+
+class PairPanel(QWidget):
+    """QR и PIN для входа с телефона: в самом окне, пока телефона нет, и в окошке «QR».
+
+    Видна всегда только одна панель: refresh_nets() сообщает о смене сети один раз.
+    """
 
     fix_requested = Signal()
 
-    def __init__(self, service: BridgeService, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, service: BridgeService) -> None:
+        super().__init__()
         self.service = service
-        self.setWindowTitle("Подключить телефон")
+        self.setObjectName("pairPanel")
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setFixedWidth(330)
         box = QVBoxLayout(self)
-        box.setContentsMargins(24, 20, 24, 20)
-        box.setSpacing(10)
-        title = QLabel("Наведите камеру телефона на QR-код")
-        title.setObjectName("title")
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        way = QHBoxLayout()
+        way.setSpacing(10)
+        trail = Trail("accent", dot=2.5, step=12)
+        trail.setFixedWidth(112)
+        way.addStretch(1)
+        for w in (QLabel(theme.I_PHONE), trail, QLabel(theme.I_PC)):
+            if isinstance(w, QLabel):
+                w.setObjectName("wayIcon")
+            way.addWidget(w)
+        way.addStretch(1)
+        box.addLayout(way)
+        title = QLabel("Наведите камеру телефона на код")
+        title.setObjectName("pairTitle")
         title.setAlignment(Qt.AlignCenter)
         box.addWidget(title)
         self.qr = QLabel()
         self.qr.setObjectName("qrBox")
         self.qr.setAlignment(Qt.AlignCenter)
-        self.qr.setFixedSize(272, 272)
+        self.qr.setWordWrap(True)
+        self.qr.setFixedSize(240, 240)
         box.addWidget(self.qr, 0, Qt.AlignHCenter)
         self.ip = QComboBox()
         self.ip.setToolTip("Сеть, к которой подключён телефон")
-        self._fill_nets()
         self.ip.currentIndexChanged.connect(self.refresh)
         box.addWidget(self.ip)
-        self.url = QLabel()
-        self.url.setObjectName("hint")
-        self.url.setAlignment(Qt.AlignCenter)
-        self.url.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        box.addWidget(self.url)
-        cap = QLabel("PIN для входа вручную")
-        cap.setObjectName("hint")
-        cap.setAlignment(Qt.AlignCenter)
-        box.addWidget(cap)
         self.pin = QLabel()
         self.pin.setObjectName("pin")
         self.pin.setAlignment(Qt.AlignCenter)
         self.pin.setTextInteractionFlags(Qt.TextSelectableByMouse)
         box.addWidget(self.pin)
+        self.url = QLabel()
+        self.url.setObjectName("hint")
+        self.url.setAlignment(Qt.AlignCenter)
+        self.url.setWordWrap(True)
+        self.url.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.addWidget(self.url)
         self.hint = QLabel()
         self.hint.setObjectName("hint")
         self.hint.setWordWrap(True)
         self.hint.setAlignment(Qt.AlignCenter)
         box.addWidget(self.hint)
-        self.plain = QPushButton()
-        self.plain.setObjectName("textBtn")
-        self.plain.clicked.connect(self.toggle_plain)
-        self.plain.setVisible(service.bridge.ssl_context is not None)
-        box.addWidget(self.plain)
         self.net_warn = QLabel()
         self.net_warn.setObjectName("netWarn")
         self.net_warn.setWordWrap(True)
@@ -139,27 +157,22 @@ class QrDialog(QDialog):
         self.net_fix.clicked.connect(self.fix_requested.emit)
         box.addWidget(self.net_warn)
         box.addWidget(self.net_fix, 0, Qt.AlignHCenter)
+        self.plain = _link("", "", self.toggle_plain)
+        self.plain.setVisible(service.bridge.ssl_context is not None)
+        box.addWidget(self.plain, 0, Qt.AlignHCenter)
+        box.addWidget(_link("Новый PIN", "Старый QR и PIN перестанут работать; "
+                            "вошедшие телефоны останутся", self.new_pin), 0, Qt.AlignHCenter)
         self.set_net(None)
-        row = QHBoxLayout()
-        new_pin = QPushButton("Новый PIN")
-        new_pin.setObjectName("textBtn")
-        new_pin.setToolTip("Старый QR и PIN перестанут работать; вошедшие телефоны останутся")
-        new_pin.clicked.connect(self.new_pin)
-        done = QPushButton("Готово")
-        done.setObjectName("textBtn")
-        done.clicked.connect(self.accept)
-        row.addWidget(new_pin)
-        row.addStretch(1)
-        row.addWidget(done)
-        box.addLayout(row)
-        self.setFixedWidth(360)
-        self._watch = QTimer(self)  # сеть сменилась при открытом окне — сразу новый QR
+        self._watch = QTimer(self)  # сеть сменилась при открытом QR — сразу новый
         self._watch.setInterval(3000)
         self._watch.timeout.connect(self._check_nets)
+        self._fill_nets()
         self.refresh()
 
     def showEvent(self, e) -> None:
-        self._check_nets()
+        self.service.refresh_nets()
+        self._fill_nets()  # сеть или PIN могла сменить другая панель
+        self.refresh()
         self._watch.start()
         super().showEvent(e)
 
@@ -174,10 +187,12 @@ class QrDialog(QDialog):
 
     def _fill_nets(self) -> None:
         nets = self.service.nets
+        chosen = self.ip.currentData()
         self.ip.blockSignals(True)
         self.ip.clear()
         for n in nets:
             self.ip.addItem(f"{n.ip} — {n.name}" if n.name else n.ip, n.ip)
+        self.ip.setCurrentIndex(max(0, self.ip.findData(chosen)) if nets else -1)
         self.ip.blockSignals(False)
         self.ip.setVisible(len(nets) > 1)
 
@@ -185,8 +200,8 @@ class QrDialog(QDialog):
         bridge = self.service.bridge
         ip = self.ip.currentData()
         if ip:
-            self.qr.setPixmap(qr_pixmap(bridge.pair_url(ip)))
-            self.url.setText(bridge.url(ip))
+            self.qr.setPixmap(qr_pixmap(bridge.pair_url(ip), 236))
+            self.url.setText(f"PIN для входа вручную: {bridge.url(ip)}")
         else:
             self.qr.setText("Компьютер не подключён к сети")
             self.url.setText("Подключите его к той же сети, что и телефон")
@@ -196,7 +211,6 @@ class QrDialog(QDialog):
         self.hint.setText(PLAIN_HINT if on else SAFE_HINT)
         self.plain.setText("Вернуть защищённый вход" if on
                            else "Не открывается? Вход без шифрования")
-        self.adjustSize()
 
     def toggle_plain(self) -> None:
         try:
@@ -214,7 +228,24 @@ class QrDialog(QDialog):
         self.net_warn.setText(net_problem(status) if bad else "")
         self.net_warn.setVisible(bad)
         self.net_fix.setVisible(bad)
-        self.adjustSize()
+
+
+class QrDialog(QDialog):
+    """Тот же QR отдельным окошком — подключить ещё один телефон."""
+
+    def __init__(self, service: BridgeService, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Подключить телефон")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(24, 20, 24, 20)
+        box.setSpacing(12)
+        box.setSizeConstraint(QLayout.SetFixedSize)  # окно само подгоняется под подсказки
+        self.panel = PairPanel(service)
+        box.addWidget(self.panel)
+        done = QPushButton("Готово")
+        done.setObjectName("textBtn")
+        done.clicked.connect(self.accept)
+        box.addWidget(done)
 
 
 class UpdateBar(QFrame):
@@ -321,8 +352,10 @@ class MainWindow(QMainWindow):
         self.update_bar = UpdateBar()
         self.update_bar.accepted.connect(self.start_update)
         col.addWidget(self.update_bar)
+        col.addWidget(self._offline_strip())
         self.feed = FeedView()
         col.addWidget(self.feed, 1)
+        col.addWidget(self._pair_page(), 1)
         col.addWidget(self._composer())
         self.setCentralWidget(root)
         self.drop_hint = QLabel("Отпустите, чтобы отправить на телефон", root)
@@ -343,6 +376,8 @@ class MainWindow(QMainWindow):
         self.update_loaded.connect(self.on_update_loaded)
         for r in service.store.history():
             self.feed.add_row(r, self.bridge.pc_name)
+        self.feed.changed.connect(self._update_view)
+        self.input.setFocus()
         self._update_header()
 
     # --- части окна ---
@@ -369,55 +404,143 @@ class MainWindow(QMainWindow):
         row.addLayout(col, 1)
         folder = _icon_button(theme.I_FOLDER, "Открыть папку с принятыми файлами")
         folder.clicked.connect(self.open_downloads)
-        qr = _icon_button(theme.I_QR, "Подключить телефон: QR-код и PIN")
-        qr.clicked.connect(self.show_qr)
-        self.sound_btn = _icon_button("", "")
-        self.sound_btn.clicked.connect(self.toggle_sound)
-        self._show_sound()
-        clear = _icon_button(theme.I_CLEAR, "Очистить ленту")
-        clear.clicked.connect(self.clear_feed)
-        donate = _icon_button(theme.I_HEART, "Помощь проекту")
-        donate.clicked.connect(lambda: webbrowser.open(DONATE_URL))
-        contact = _icon_button(theme.I_CONTACT, "Контакты: написать автору в Telegram", "contactBtn")
-        contact.clicked.connect(lambda: webbrowser.open(CONTACT_URL))
-        row.addWidget(contact)
-        row.addWidget(donate)
-        row.addWidget(self.sound_btn)
-        row.addWidget(clear)
+        self.qr_btn = _icon_button(theme.I_QR, "Подключить телефон: QR-код и PIN")
+        self.qr_btn.clicked.connect(self.show_qr)
+        more = _icon_button(theme.I_MORE, "Ещё: звук, очистка ленты, контакты")
+        menu = self._more_menu()
+        more.clicked.connect(lambda: menu.popup(more.mapToGlobal(
+            QPoint(more.width() - menu.sizeHint().width(), more.height() + 4))))
+        row.setSpacing(4)
+        row.insertSpacing(1, 6)
         row.addWidget(folder)
-        row.addWidget(qr)
+        row.addWidget(self.qr_btn)
+        row.addWidget(more)
         return w
+
+    def _more_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.setObjectName("more")
+        # без своей рамки и тени Windows — иначе у скруглённого меню чёрные углы
+        menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        menu.setAttribute(Qt.WA_TranslucentBackground)
+        panel = QWidget()
+        panel.setObjectName("morePanel")
+        col = QVBoxLayout(panel)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+
+        gap = "\u2002"  # просвет между значком и подписью: в стилях Qt его не задать
+
+        def button(text: str, name: str, slot, tip: str = "") -> QPushButton:
+            b = QPushButton(text and gap + text)
+            b.setObjectName(name)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIconSize(QSize(18, 18))
+            b.clicked.connect(menu.close)
+            b.clicked.connect(slot)
+            col.addWidget(b)
+            return b
+
+        self.sound_btn = button("", "menuBtn", self.toggle_sound)
+        self.clear_btn = button("Очистить ленту", "menuBtn", self.clear_feed)
+        line = QFrame()
+        line.setObjectName("moreLine")
+        col.addSpacing(5)
+        col.addWidget(line)
+        col.addSpacing(7)
+        self.donate_btn = button("Помощь проекту", "donateBtn", lambda: webbrowser.open(DONATE_URL))
+        col.addSpacing(4)
+        self.contact_btn = button("Контакты", "contactBtn", lambda: webbrowser.open(CONTACT_URL),
+                                  "Написать автору в Telegram")
+        panel.setFixedWidth(230)
+        act = QWidgetAction(menu)
+        act.setDefaultWidget(panel)
+        menu.addAction(act)
+        menu.aboutToShow.connect(self._fill_menu)
+        self._fill_menu()
+        self.more_menu = menu
+        return menu
+
+    def _fill_menu(self) -> None:
+        """Подписи и значки: зависят от звука, ленты и темы."""
+        c = theme.colors()
+        on = self.sounds.enabled
+        self.sound_btn.setText("\u2002Звук включён" if on else "\u2002Звук выключен")
+        self.sound_btn.setIcon(theme.glyph_icon(theme.I_SOUND if on else theme.I_MUTE, c["text"]))
+        self.sound_btn.setToolTip("Выключить звук" if on else "Включить звук")
+        feed = getattr(self, "feed", None)
+        self.clear_btn.setEnabled(bool(feed and feed.bubbles))
+        self.clear_btn.setIcon(theme.glyph_icon(theme.I_CLEAR, c["text"]))
+        self.donate_btn.setIcon(theme.glyph_icon(theme.I_HEART, c["accent"]))
+        self.contact_btn.setIcon(theme.glyph_icon(theme.I_CONTACT, "#ffffff"))
 
     def toggle_sound(self) -> None:
         self.sounds.set_enabled(not self.sounds.enabled)
-        self._show_sound()
+        self._fill_menu()
         self.sounds.play("text")
 
-    def _show_sound(self) -> None:
-        on = self.sounds.enabled
-        self.sound_btn.setText(theme.I_SOUND if on else theme.I_MUTE)
-        self.sound_btn.setToolTip("Звук включён — выключить" if on else "Звук выключен — включить")
+    def _offline_strip(self) -> QWidget:
+        """Телефона нет, но в ленте уже что-то есть: QR по кнопке, лента на месте."""
+        self.offline = QFrame()
+        self.offline.setObjectName("offline")
+        row = QHBoxLayout(self.offline)
+        row.setContentsMargins(16, 4, 10, 4)
+        row.addWidget(QLabel("Телефон не подключён"), 1)
+        row.addWidget(_link("Показать QR", "Подключить телефон: QR-код и PIN", self.show_qr))
+        self.offline.hide()
+        return self.offline
+
+    def _pair_page(self) -> QWidget:
+        """Пустая лента и нет телефона: QR прямо в окне."""
+        self.pair = PairPanel(self.service)
+        self.pair.fix_requested.connect(self.fix_network)
+        page = QWidget()
+        page.setObjectName("pairPage")
+        col = QVBoxLayout(page)
+        col.setContentsMargins(8, 16, 8, 16)
+        col.addStretch(1)
+        row = QHBoxLayout()  # не AlignHCenter: тот считает высоту подсказок по ширине окна
+        row.addStretch(1)
+        row.addWidget(self.pair)
+        row.addStretch(1)
+        col.addLayout(row)
+        col.addStretch(1)
+        self.pair_page = QScrollArea()
+        self.pair_page.setWidgetResizable(True)
+        self.pair_page.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.pair_page.setWidget(page)
+        self.pair_page.hide()
+        return self.pair_page
+
+    def _update_view(self) -> None:
+        """Что под шапкой: QR, лента с полоской «не подключён» или просто лента."""
+        pairing = not self.online and not self.feed.bubbles
+        if pairing and self._qr:
+            self._qr.close()  # две панели QR сразу не нужны
+        self.feed.setVisible(not pairing)
+        self.pair_page.setVisible(pairing)
+        self.offline.setVisible(not self.online and not pairing)
+        self.qr_btn.setVisible(not pairing)
 
     def _composer(self) -> QWidget:
         w = QFrame()
         w.setObjectName("composer")
         col = QVBoxLayout(w)
-        col.setContentsMargins(10, 6, 10, 10)
+        col.setContentsMargins(8, 8, 10, 10)
         col.setSpacing(4)
         self.toast = QLabel()
         self.toast.setObjectName("toast")
         self.toast.hide()
         col.addWidget(self.toast)
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(4)
         attach = _icon_button(theme.I_ATTACH, "Выбрать файлы")
         attach.clicked.connect(self.pick_files)
         self.input = InputEdit()
         self.input.submit.connect(self.send_text)
-        clip = QPushButton("Буфер")
-        clip.setObjectName("textBtn")
-        clip.setToolTip("Отправить то, что скопировано на компьютере: текст, картинку или файлы")
-        clip.setCursor(Qt.PointingHandCursor)
+        clip = _icon_button(theme.I_PASTE, "Отправить буфер обмена: скопированный на компьютере "
+                            "текст, картинку или файлы")
         clip.clicked.connect(self.send_clipboard)
         send = _icon_button(theme.I_SEND, "Отправить (Enter)", "sendBtn")
         send.clicked.connect(self.send_text)
@@ -432,10 +555,11 @@ class MainWindow(QMainWindow):
         names = list(dict.fromkeys(self.online.values()))
         self.title.setText(", ".join(names) if names else "Телефон")
         online = bool(names)
-        self.status.setText("на связи" if online else "не подключён — нажмите QR")
+        self.status.setText("на связи" if online else "не подключён")
         self.status.setProperty("online", "true" if online else "false")
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
+        self._update_view()
 
     def say(self, text: str, bad: bool = False) -> None:
         self.toast.setText(text)
@@ -503,7 +627,8 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, e) -> None:
         if e.mimeData().hasUrls() and any(u.isLocalFile() for u in e.mimeData().urls()):
             e.acceptProposedAction()
-            self.drop_hint.setGeometry(self.feed.geometry().adjusted(12, 12, -12, -12))
+            area = self.pair_page if self.feed.isHidden() else self.feed
+            self.drop_hint.setGeometry(area.geometry().adjusted(12, 12, -12, -12))
             self.drop_hint.raise_()
             self.drop_hint.show()
 
@@ -592,8 +717,9 @@ class MainWindow(QMainWindow):
 
     def on_net_checked(self, status: firewall.Status, after_fix: bool) -> None:
         self.net = status
+        self.pair.set_net(status)
         if self._qr:
-            self._qr.set_net(status)
+            self._qr.panel.set_net(status)
         if after_fix:
             self._net_busy = False
             if status.ok:
@@ -686,12 +812,13 @@ class MainWindow(QMainWindow):
 
     def show_qr(self) -> None:
         self.bring_up()
+        if not self.pair_page.isHidden():
+            return  # QR уже в самом окне
         if self._qr is None:
             self._qr = QrDialog(self.service, self)
-            self._qr.fix_requested.connect(self.fix_network)
-        self._qr.set_net(self.net)
+            self._qr.panel.fix_requested.connect(self.fix_network)
+        self._qr.panel.set_net(self.net)
         self._qr_skip = set(self.online)  # их переподключение QR не закрывает
-        self._qr.refresh()
         self._qr.show()
         self._qr.raise_()
         self._qr.activateWindow()

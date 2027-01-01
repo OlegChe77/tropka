@@ -18,6 +18,7 @@ let me = null;
 const shown = new Map(); // id элемента ленты -> <li>
 const unseen = new Set();
 const downloads = new Map(); // id файла с ПК -> состояние скачивания
+let lastDay = "";            // день последнего элемента ленты — для разделителей
 const DL_WAIT_MS = 15000;    // столько ждём, что браузер начнёт скачивать
 const IOS = /iPhone|iPad/.test(navigator.userAgent);
 const IS_PHONE = IOS || /Android/.test(navigator.userAgent);
@@ -48,6 +49,7 @@ function showApp(info) {
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#pc-name").textContent = info.pc || "Компьютер";
+  closeMenu();
   listen();
 }
 
@@ -98,7 +100,7 @@ function listen() {
 
 function setOnline(on) {
   $(".dot").classList.toggle("off", !on);
-  $("#status").textContent = on ? "На связи · " + me.device : "Нет связи — переподключаюсь…";
+  $("#status").textContent = on ? "На связи" : "Нет связи";
   $("#reconnect").hidden = on;
 }
 
@@ -133,57 +135,97 @@ async function loadFeed() {
 // ---------- лента ----------
 
 function addItem(it) {
-  const li = document.createElement("li");
-  li.className = "item";
-  const name = el("div", "item-name");
-  const info = el("div", "item-info");
-  const from = it.who === "me" ? "Вы" : it.sender;
-  const parts = [from, when(it.ts)];
-  li.append(name, info);
+  const mine = it.who === "me";
+  const li = el("li", "item" + (mine ? " me" : ""));
+  const meta = el("div", "meta");
+  const parts = mine ? [clock(it.ts), "✓ отправлено"] : [it.sender, clock(it.ts)].filter(Boolean);
 
   if (it.kind === "text") {
     li.classList.add("text");
-    name.remove();
     const body = el("div", "item-text");
     linkify(body, it.text);
-    li.prepend(body);
-    if (it.who !== "me") {
-      const btn = button("Копировать", async () => {
+    li.append(body);
+    if (!mine) {
+      const btn = el("button", "copy");
+      btn.type = "button";
+      btn.textContent = "Копировать";
+      btn.onclick = async () => {
         btn.textContent = (await copy(it.text)) ? "Скопировано" : "Не вышло";
         seen(it.id);
-      });
-      li.append(btn);
+      };
+      meta.append(btn);
     }
   } else {
-    name.textContent = it.name;
-    parts.splice(1, 0, size(it.size));
-    if (it.who !== "me") {
-      if (it.available) {
+    const info = fileBody(li, it.name);
+    info.textContent = size(it.size);
+    if (!it.available) {
+      info.textContent += " · файла больше нет";
+    } else {
+      remotePic(li, it);
+      if (!mine) {
         const acts = el("div", "acts");
         const bar = el("div", "bar");
         bar.append(el("i"));
         bar.hidden = true;
-        li.append(acts, bar);
-        const d = { it, li, info, acts, bar, state: "idle", base: parts.join(" · ") };
+        li.append(bar, acts);
+        const d = { it, li, info, acts, bar, state: "idle", base: size(it.size) };
         downloads.set(it.id, d);
         if (it.delivered) dlDone(d, false);
-        else dlButtons(d, [dlLink(d, "Скачать", true)]);
-      } else {
-        parts.push("файла больше нет");
+        else dlButtons(d, [dlLink(d, "Скачать", true)].concat(it.view ? [viewLink(d)] : []));
       }
     }
   }
-  if (it.who === "me") parts.push("отправлено");
-  if (!info.textContent) info.textContent = parts.join(" · ");
+  meta.append(parts.join(" · "));
+  li.append(meta);
 
   shown.set(it.id, li);
-  $("#list").prepend(li);
-  showEmpty();
-  if (it.who !== "me" && !it.delivered && it.available) {
+  const fresh = !mine && !it.delivered && it.available;
+  place(li, it.ts, mine);
+  if (fresh) {
     li.classList.add("new");
     unseen.add(it.id);
     updateTitle();
+    if (!stick) $("#to-end").hidden = false;
   }
+}
+
+/** Значок, имя и строка состояния файла; возвращает строку состояния. */
+function fileBody(li, name) {
+  li.classList.add("file");
+  const row = el("div", "item-row");
+  const body = el("div", "item-body");
+  const title = el("div", "item-name");
+  const info = el("div", "item-info");
+  const ico = el("span", "file-icon");
+  ico.append(icon(fileKind(name)));
+  title.textContent = name;
+  body.append(title, info);
+  row.append(ico, body);
+  li.append(row);
+  return info;
+}
+
+function fileKind(name) {
+  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  if (/^(jpe?g|png|gif|webp|bmp|heic|heif|avif)$/.test(ext)) return "image";
+  if (/^(mp4|m4v|webm|mov|mkv|avi|3gp)$/.test(ext)) return "video";
+  if (/^(mp3|m4a|aac|ogg|opus|wav|flac)$/.test(ext)) return "audio";
+  return "doc";
+}
+
+/** Поставить пузырь в конец ленты; при смене дня — разделитель. */
+function place(li, ts, force) {
+  const day = dayLabel(ts);
+  if (day !== lastDay) {
+    lastDay = day;
+    const sep = el("li", "day");
+    sep.textContent = day;
+    $("#list").append(sep);
+  }
+  $("#list").append(li);
+  showEmpty();
+  if (force) stick = true;
+  toEnd();
 }
 
 function showEmpty() {
@@ -192,8 +234,102 @@ function showEmpty() {
   $("#clear").hidden = empty;
 }
 
+// ---------- прокрутка: новое внизу ----------
+
+let stick = true; // человек внизу ленты — держим его у нового; листает старое — не дёргаем
+
+function toEnd() {
+  if (stick) window.scrollTo(0, document.documentElement.scrollHeight);
+}
+
+window.addEventListener("scroll", () => {
+  const left = document.documentElement.scrollHeight - window.innerHeight - window.pageYOffset;
+  stick = left < 80;
+  if (stick) $("#to-end").hidden = true;
+}, { passive: true });
+window.addEventListener("resize", toEnd); // открылась клавиатура, повернули телефон
+
+$("#to-end").addEventListener("click", () => {
+  stick = true;
+  $("#to-end").hidden = true;
+  toEnd();
+});
+
+// ---------- миниатюры ----------
+// Картинка рисуется в маленький canvas, а сама освобождается: десятки фото по 12 Мп
+// в памяти телефон не выдержит. По одной, с ПК — только то, что видно на экране.
+
+const PIC_MAX = 20 * 1024 * 1024; // с ПК картинка идёт целиком — большие не тянем
+const picJobs = [];
+let picBusy = false;
+
+const picWatch = "IntersectionObserver" in window && new IntersectionObserver((list) => {
+  for (const e of list) {
+    if (!e.isIntersecting) continue;
+    picWatch.unobserve(e.target);
+    picJobs.push(e.target.job);
+  }
+  nextPic();
+}, { rootMargin: "200px" });
+
+function remotePic(li, it) {
+  if (!picWatch || !it.view || fileKind(it.name) !== "image" || it.size > PIC_MAX) return;
+  const url = "/api/file/" + it.id + "?view=1";
+  const box = el("a", "pic");
+  box.href = url;
+  box.target = "_blank";
+  box.rel = "noopener";
+  box.setAttribute("aria-label", "Посмотреть " + it.name);
+  box.job = { box, url };
+  li.prepend(box);
+  picWatch.observe(box);
+}
+
+function localPic(li, file) {
+  if (!/^image\//.test(file.type) || file.size > 3 * PIC_MAX) return;
+  const box = el("div", "pic");
+  li.prepend(box);
+  toEnd();
+  picJobs.push({ box, file });
+  nextPic();
+}
+
+function nextPic() {
+  if (picBusy || !picJobs.length) return;
+  const { box, file, url } = picJobs.shift();
+  if (!box.isConnected) return nextPic();
+  picBusy = true;
+  const src = file ? URL.createObjectURL(file) : url;
+  const img = new Image();
+  const done = (ok) => {
+    if (ok) ok = drawPic(box, img);
+    if (!ok) { box.remove(); toEnd(); } // например, HEIC в Chrome: останется значок
+    if (file) URL.revokeObjectURL(src);
+    picBusy = false;
+    nextPic();
+  };
+  img.onload = () => done(true);
+  img.onerror = () => done(false);
+  img.src = src;
+}
+
+function drawPic(box, img) {
+  const w = (box.clientWidth || 300) * 2;
+  const h = (box.clientHeight || 150) * 2;
+  const k = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+  if (!isFinite(k)) return false;
+  const c = el("canvas");
+  c.width = w;
+  c.height = h;
+  const iw = img.naturalWidth * k, ih = img.naturalHeight * k;
+  c.getContext("2d").drawImage(img, (w - iw) / 2, (h - ih) / 2, iw, ih);
+  box.append(c);
+  return true;
+}
+
 // Лента общая: очистка стирает её у всех (на ПК и телефонах), файлы остаются.
 $("#clear").addEventListener("click", async () => {
+  closeMenu();
   if (!confirm("Очистить ленту? Она очистится у всех: на компьютере и телефонах. Файлы останутся.")) return;
   try {
     const r = await fetch("/api/clear", { method: "POST" });
@@ -210,6 +346,9 @@ function clearFeed() {
   const keep = new Set([current, ...queue].filter(Boolean).map((i) => i.el));
   for (const li of [...$("#list").children]) if (!keep.has(li)) li.remove();
   for (const d of downloads.values()) clearTimeout(d.timer);
+  lastDay = "";
+  for (const li of keep) if (li.isConnected) place(li, Date.now() / 1000);
+  $("#to-end").hidden = true;
   shown.clear();
   downloads.clear();
   unseen.clear();
@@ -222,7 +361,7 @@ function clearFeed() {
 // он отдаёт файл кусками и шлёт сюда сообщения "dl" (start/progress/done/error).
 
 function dlLink(d, text, primary) {
-  const a = el("a", "btn small" + (primary ? " primary" : ""));
+  const a = el("a", "btn" + (primary ? " primary" : ""));
   a.href = "/api/file/" + d.it.id;
   a.setAttribute("download", d.it.name);
   a.textContent = text;
@@ -232,6 +371,7 @@ function dlLink(d, text, primary) {
 
 function dlButtons(d, buttons) {
   d.acts.replaceChildren(...buttons);
+  toEnd();
 }
 
 function dlInfo(d, text, cls) {
@@ -243,6 +383,7 @@ function dlInfo(d, text, cls) {
 function dlStart(d) {
   seen(d.it.id);
   d.state = "wait";
+  showAwake();
   d.bar.hidden = false;
   d.bar.firstChild.style.width = "0";
   dlInfo(d, "Запрашиваю файл у компьютера…");
@@ -278,6 +419,7 @@ function onDownload(msg) {
 function dlDone(d, fresh) {
   clearTimeout(d.timer);
   d.state = "done";
+  showAwake();
   d.bar.hidden = true;
   const buttons = [];
   // папку «Загрузки» из браузера не открыть (intent'ы на телефонах не сработали) —
@@ -294,7 +436,7 @@ function dlDone(d, fresh) {
 }
 
 function viewLink(d) {
-  const a = el("a", "btn small");
+  const a = el("a", "btn");
   a.href = "/api/file/" + d.it.id + "?view=1";
   a.target = "_blank";
   a.rel = "noopener";
@@ -305,6 +447,7 @@ function viewLink(d) {
 function dlFail(d, text) {
   clearTimeout(d.timer);
   d.state = "error";
+  showAwake();
   d.bar.hidden = true;
   dlButtons(d, [dlLink(d, "Повторить", true)]);
   dlInfo(d, text, "err");
@@ -326,7 +469,8 @@ function updateTitle() {
 
 $("#text").addEventListener("input", (e) => {
   e.target.style.height = "auto";
-  e.target.style.height = Math.min(e.target.scrollHeight, 200) + "px";
+  e.target.style.height = Math.min(e.target.scrollHeight + 2, 160) + "px"; // 2 — рамка
+  toEnd();
 });
 
 $("#text-form").addEventListener("submit", async (e) => {
@@ -359,15 +503,20 @@ $("#files").addEventListener("change", (e) => {
 });
 
 function enqueue(file) {
-  const li = el("li", "item");
-  li.innerHTML = '<div class="item-name"></div><button class="x" aria-label="Отменить">×</button>' +
-    '<div class="item-info"></div><div class="bar"><i></i></div>';
-  li.querySelector(".item-name").textContent = file.name;
-  li.querySelector(".item-info").textContent = "В очереди · " + size(file.size);
-  $("#list").prepend(li);
-  showEmpty();
+  const li = el("li", "item me");
+  fileBody(li, file.name).textContent = "В очереди · " + size(file.size);
+  const x = el("button", "x");
+  x.type = "button";
+  x.textContent = "×";
+  x.setAttribute("aria-label", "Отменить: " + file.name);
+  li.querySelector(".item-row").append(x);
+  const bar = el("div", "bar");
+  bar.append(el("i"));
+  li.append(bar);
+  place(li, Date.now() / 1000, true);
+  localPic(li, file); // после place: очередь пропускает то, чего нет на странице
   const item = { file, el: li };
-  li.querySelector(".x").onclick = () => cancel(item);
+  x.onclick = () => cancel(item);
   queue.push(item);
   pump();
 }
@@ -382,6 +531,7 @@ function cancel(item) {
 async function pump() {
   if (current) return;
   current = queue.shift();
+  showAwake();
   if (!current) return releaseWake();
   await holdWake();
   await send(current);
@@ -407,7 +557,11 @@ function send(item) {
       if (xhr.status === 200) {
         const data = JSON.parse(xhr.responseText);
         shown.set(data.id, item.el);
-        finish(item, true, "Вы · " + size(item.file.size) + " · доставлено");
+        finish(item, true, size(item.file.size));
+        const meta = el("div", "meta");
+        meta.textContent = clock(Date.now() / 1000) + " · ✓ доставлено";
+        item.el.append(meta);
+        toEnd();
         beep("done");
       } else {
         let msg = "Ошибка " + xhr.status;
@@ -494,9 +648,8 @@ function play(kind) {
 function showSound() {
   const b = $("#sound");
   b.setAttribute("aria-pressed", String(soundOn));
-  b.setAttribute("aria-label", soundOn ? "Звук включён" : "Звук выключен");
-  b.title = b.getAttribute("aria-label");
   b.classList.toggle("off", !soundOn);
+  $("#sound-state").textContent = soundOn ? "Включён" : "Выключен";
 }
 
 $("#sound").addEventListener("click", () => {
@@ -507,6 +660,27 @@ $("#sound").addEventListener("click", () => {
 });
 showSound();
 
+// ---------- меню «⋯» ----------
+
+function closeMenu() {
+  $("#menu").hidden = true;
+  $("#more").setAttribute("aria-expanded", "false");
+}
+
+$("#more").addEventListener("click", () => {
+  const open = $("#menu").hidden;
+  $("#menu").hidden = !open;
+  $("#more").setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#menu, #more") || e.target.closest("#menu a")) closeMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || $("#menu").hidden) return;
+  closeMenu();
+  $("#more").focus();
+});
+
 // ---------- мелочи ----------
 
 function el(tag, cls) {
@@ -515,12 +689,14 @@ function el(tag, cls) {
   return e;
 }
 
-function button(text, onclick) {
-  const b = el("button", "btn small");
-  b.type = "button";
-  b.textContent = text;
-  b.onclick = onclick;
-  return b;
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const use = document.createElementNS(ns, "use");
+  svg.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#i-" + name);
+  svg.append(use);
+  return svg;
 }
 
 function linkify(node, text) {
@@ -553,11 +729,19 @@ async function copy(text) {
   }
 }
 
-function when(ts) {
+function clock(ts) {
+  return new Date(ts * 1000).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
+}
+
+function dayLabel(ts) {
   const d = new Date(ts * 1000);
-  const time = d.toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
-  if (d.toDateString() === new Date().toDateString()) return time;
-  return d.toLocaleDateString("ru", { day: "numeric", month: "short" }) + ", " + time;
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return "Сегодня";
+  const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Вчера";
+  const opt = { day: "numeric", month: "long" };
+  if (d.getFullYear() !== now.getFullYear()) opt.year = "numeric";
+  return d.toLocaleDateString("ru", opt);
 }
 
 function size(n) {
@@ -572,6 +756,14 @@ function size(n) {
 // при простом входе (http) и в старых браузерах удержать экран нельзя
 if (!("wakeLock" in navigator)) {
   $("#awake").textContent = "Пока идёт передача, касайтесь экрана, чтобы он не погас, и не закрывайте вкладку.";
+}
+
+/** Подсказка про экран нужна, только пока что-то передаётся. */
+function showAwake() {
+  let busy = !!current;
+  for (const d of downloads.values()) if (d.state === "wait" || d.state === "run") busy = true;
+  $("#awake").hidden = !busy;
+  toEnd();
 }
 
 async function holdWake() {
