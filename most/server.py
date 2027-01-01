@@ -13,8 +13,10 @@ import re
 import secrets
 import shutil
 import ssl
+import threading
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -22,6 +24,7 @@ from aiohttp import web
 
 from .events import Events
 from .store import Store
+from .zips import Cancelled, ZipStream, pack_folder, scan_folder, unique_names
 
 WEB_DIR = Path(__file__).parent / "web"
 COOKIE = "most_s"
@@ -36,6 +39,7 @@ PROGRESS_EVERY = 0.25  # сек между событиями хода пере�
 PORT_ATTEMPTS = 10
 MAX_TEXT = 100_000
 PING_SECONDS = 20
+MAX_ZIP_ITEMS = 500
 
 # что телефон может показать прямо в браузере (запасная кнопка «Посмотреть»); html/svg нельзя — скрипты
 VIEW_TYPES = {
@@ -100,7 +104,8 @@ class Bridge:
 
     def __init__(self, store: Store, downloads: Path, events: Events | None = None, *,
                  host: str = "0.0.0.0", port: int = 0,
-                 ssl_context: ssl.SSLContext | None = None, pc_name: str = "") -> None:
+                 ssl_context: ssl.SSLContext | None = None, pc_name: str = "",
+                 outbox: Path | None = None) -> None:
         self.store = store
         self.downloads = downloads
         self.events = events or Events()
@@ -116,8 +121,12 @@ class Bridge:
         self.sending = 0  # сколько файлов телефоны качают прямо сейчас
         self._loop: asyncio.AbstractEventLoop | None = None
         self._clients: list[tuple[int, asyncio.Queue]] = []  # открытые ленты: (устройство, очередь)
+        self.outbox = outbox  # временные архивы папок: outbox/<id упаковки>/Имя.zip
+        self._packs: dict[str, threading.Event] = {}  # идущие упаковки: id -> отмена
+        self._pack_lock = threading.Lock()  # папки упаковываем по одной
         downloads.mkdir(parents=True, exist_ok=True)
         store.forget_old_devices(SESSION_SECONDS)
+        self._clean_outbox()
 
     # --- запуск ---
 
@@ -150,6 +159,7 @@ class Bridge:
         app.router.add_post("/api/clear", self.clear)
         app.router.add_get("/api/events", self.stream)
         app.router.add_get(r"/api/file/{id:\d+}", self.download)
+        app.router.add_get("/api/zip", self.download_all, allow_head=False)
         app.router.add_static("/static/", WEB_DIR)
         return app
 
@@ -190,6 +200,8 @@ class Bridge:
             self._plain, self.plain_port = None, 0
 
     async def stop(self) -> None:
+        for pack in list(self._packs):
+            self.cancel_pack(pack)
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
@@ -358,8 +370,7 @@ class Bridge:
         path = Path(row["path"])
         if not path.is_file():
             if "view" not in request.query:
-                self._tell(dev, {"type": "dl", "id": hid, "state": "error",
-                                 "error": "Файла больше нет на компьютере"})
+                self._tell_gone(dev, hid)
             return web.json_response({"error": "Файла больше нет на компьютере"}, status=410)
         if "view" in request.query:
             return self._view(path, row["name"])
@@ -390,8 +401,87 @@ class Bridge:
             raise
         finally:
             self.sending -= 1
+            self._clean_outbox()  # ленту могли очистить, пока архив папки скачивали
         self._tell(dev, {"type": "dl", "id": hid, "state": "done", "done": total, "total": total})
         self._delivered(row, device)
+        return resp
+
+    async def download_all(self, request: web.Request) -> web.StreamResponse:
+        """«Скачать всё»: несколько файлов (?ids=1,2,3) одним ZIP, на ходу и без сборки в памяти.
+
+        Доставленными файлы считаются все разом, когда отдан весь архив: оборванный ZIP
+        браузер выбросит вместе с файлами, которые в него уже попали."""
+        device = request["device"]
+        dev = device["id"]
+        raw = request.query.get("ids", "")
+        if not re.fullmatch(r"\d{1,15}(,\d{1,15})*", raw):
+            return web.json_response({"error": "Не указаны файлы"}, status=400)
+        rows = []
+        for hid in list(dict.fromkeys(map(int, raw.split(","))))[:MAX_ZIP_ITEMS]:
+            row = self.store.feed_item(hid, dev)
+            if not row or row["kind"] != "file":
+                continue
+            if Path(row["path"]).is_file():
+                rows.append(row)
+            else:
+                self._tell_gone(dev, hid)
+        if not rows:
+            error = "Этих файлов больше нет на компьютере"
+            self._tell(dev, {"type": "zip", "ids": [], "state": "error", "error": error})
+            return web.json_response({"error": error}, status=410)
+
+        zip_name = f"Tropka {datetime.now():%Y-%m-%d %H-%M-%S}.zip"
+        names = dict(zip((r["id"] for r in rows), unique_names(r["name"] for r in rows)))
+        total = sum(r["size"] or 0 for r in rows)
+        packed: list[dict] = list(rows)
+
+        def tell(state: str, **extra) -> None:
+            self._tell(dev, {"type": "zip", "ids": [r["id"] for r in packed], "name": zip_name,
+                             "state": state, "total": total, **extra})
+
+        resp = web.StreamResponse(headers={"Content-Disposition": _attachment(zip_name),
+                                           "Content-Type": "application/zip",
+                                           "Cache-Control": "no-store"})
+        await resp.prepare(request)
+        tell("start", done=0)
+        loop = asyncio.get_running_loop()
+        done, last = 0, time.monotonic()
+        z = ZipStream()
+        self.sending += 1
+        try:
+            for row in rows:
+                try:
+                    f = open(row["path"], "rb")
+                except OSError:  # занят или только что удалён — остальные всё равно отдаём
+                    packed.remove(row)
+                    self._tell(dev, {"type": "dl", "id": row["id"], "state": "error",
+                                     "error": "Компьютер не смог прочитать файл"})
+                    continue
+                with f:
+                    st = os.fstat(f.fileno())
+                    z.begin(names[row["id"]], st.st_size, st.st_mtime)
+                    while chunk := await loop.run_in_executor(None, f.read, CHUNK):
+                        z.feed(chunk)
+                        await resp.write(z.take())
+                        done += len(chunk)
+                        now = time.monotonic()
+                        if now - last >= PROGRESS_EVERY:
+                            last = now
+                            tell("progress", done=done)
+                    z.end()
+            z.close()
+            await resp.write(z.take())
+            await resp.write_eof()
+        except BaseException:
+            z.close()
+            tell("error", error="Скачивание оборвалось")
+            raise
+        finally:
+            self.sending -= 1
+            self._clean_outbox()
+        tell("done", done=done)
+        for row in packed:
+            self._delivered(row, device)
         return resp
 
     def _view(self, path: Path, name: str) -> web.StreamResponse:
@@ -441,7 +531,84 @@ class Bridge:
 
     # --- отправка с ПК (можно звать из любого потока) ---
 
-    def offer_file(self, path: str | Path, device_id: int | None = None) -> int:
+    def offer(self, path: str | Path, device_id: int | None = None) -> None:
+        """Файл или папка (папка — архивом, когда упакуется)."""
+        if Path(path).is_dir():
+            self.offer_folder(path, device_id)
+        else:
+            self.offer_file(path, device_id)
+
+    def offer_folder(self, path: str | Path, device_id: int | None = None) -> str:
+        """Упаковать папку в ZIP в фоне и поставить в очередь. Возвращает id упаковки;
+        ход — события pack_started/pack_progress/pack_failed, готово — file_offered с pack=id."""
+        if self.outbox is None:
+            raise OSError("Не задана папка для архивов")
+        folder = Path(path).resolve()
+        pack = uuid.uuid4().hex
+        self._packs[pack] = threading.Event()
+        title = safe_name(folder.name or f"Диск {folder.drive[:1]}")
+        self.events.emit("pack_started", id=pack, name=f"{title}.zip",
+                         **self._addressee(device_id))
+        threading.Thread(target=self._pack, args=(pack, folder, title, device_id),
+                         name="tropka-pack", daemon=True).start()
+        return pack
+
+    def cancel_pack(self, pack: str) -> None:
+        if cancel := self._packs.get(pack):
+            cancel.set()
+
+    def _pack(self, pack: str, folder: Path, title: str, device_id: int | None) -> None:
+        cancel = self._packs[pack]
+        box = self.outbox / pack
+        try:
+            with self._pack_lock:
+                files, empty, total = scan_folder(folder, cancel)
+                if not files:
+                    raise OSError("в папке нет файлов")
+                box.mkdir(parents=True)
+                if shutil.disk_usage(box).free < total + DISK_RESERVE:
+                    raise OSError("на диске мало места для архива")
+
+                def progress(done: int) -> None:
+                    self.events.emit("pack_progress", id=pack, done=done, total=total)
+
+                progress(0)
+                target = box / f"{title}.zip"
+                skipped = pack_folder(folder, title, target, files, empty, cancel, progress)
+            if skipped == len(files):
+                raise OSError("файлы заняты или к ним нет доступа")
+            if skipped:
+                self.events.emit("pack_skipped", id=pack, name=target.name, count=skipped)
+            self.offer_file(target, device_id, pack=pack)
+        except Exception as e:
+            shutil.rmtree(box, ignore_errors=True)
+            reason = str(e) if isinstance(e, Cancelled) or not getattr(e, "strerror", None) \
+                else e.strerror
+            self.events.emit("pack_failed", id=pack, name=f"{title}.zip", reason=reason)
+        finally:
+            self._packs.pop(pack, None)
+
+    def _clean_outbox(self) -> None:
+        """Удалить архивы папок, которых больше нет в ленте. Тот, что сейчас скачивают,
+        Windows удалить не даст — его уберёт вызов в конце скачивания."""
+        if self.outbox is None or not self.outbox.is_dir():
+            return
+        # порядок важен: упаковка сначала попадает в историю и только потом уходит из _packs
+        boxes = [p for p in self.outbox.iterdir() if p.is_dir()]
+        busy = set(self._packs)
+        used = {Path(p).parent for p in self.store.offered_paths()}
+        root = self.outbox.resolve()
+        for box in boxes:
+            if box.name not in busy and root / box.name not in used:
+                shutil.rmtree(box, ignore_errors=True)
+
+    def _addressee(self, device_id: int | None) -> dict:
+        """Кому: поля to_id и to (имя) для событий; None — всем."""
+        return {"to_id": device_id,
+                "to": None if device_id is None else self.store.device_name(device_id)}
+
+    def offer_file(self, path: str | Path, device_id: int | None = None, *,
+                   pack: str | None = None) -> int:
         """Поставить файл в очередь «на телефон». device_id=None — всем."""
         p = Path(path).resolve()
         if not p.is_file():
@@ -449,19 +616,21 @@ class Bridge:
         hid = self.store.add_history("out", "file", device_id, name=p.name,
                                      path=str(p), size=p.stat().st_size)
         self.events.emit("file_offered", item=hid, name=p.name, path=str(p),
-                         size=p.stat().st_size)
+                         size=p.stat().st_size, pack=pack, **self._addressee(device_id))
         self._push(hid)
         return hid
 
     def offer_text(self, text: str, device_id: int | None = None) -> int:
         hid = self.store.add_history("out", "text", device_id, text=text)
-        self.events.emit("text_offered", item=hid, text=text)
+        self.events.emit("text_offered", item=hid, text=text, **self._addressee(device_id))
         self._push(hid)
         return hid
 
     def clear_feed(self, by: str | None = None) -> None:
-        """Очистить общую ленту у всех (by — имя телефона, None — ПК). Файлы остаются."""
+        """Очистить общую ленту у всех (by — имя телефона, None — ПК). Файлы остаются,
+        кроме временных архивов папок."""
         self.store.clear_history()
+        self._clean_outbox()
         self.events.emit("feed_cleared", device=by)
         for _, queue in list(self._clients):
             self._send(queue, {"type": "clear"})
@@ -483,6 +652,7 @@ class Bridge:
                 "sender": sender or "", "name": row["name"], "size": row["size"],
                 "text": row["text"], "delivered": bool(row["delivered"]),
                 "available": available,
+                "personal": who == "pc" and row["device_id"] is not None,
                 "view": Path(row["name"] or "").suffix.lower() in VIEW_TYPES}
 
     def _push(self, hid: int) -> None:
@@ -498,6 +668,10 @@ class Bridge:
         for d, queue in list(self._clients):
             if d == dev:
                 self._send(queue, msg)
+
+    def _tell_gone(self, dev: int, hid: int) -> None:
+        self._tell(dev, {"type": "dl", "id": hid, "state": "error", "gone": True,
+                         "error": "Файла больше нет на компьютере"})
 
     def _send(self, queue: asyncio.Queue, msg: dict) -> None:
         if self._loop is None:

@@ -192,4 +192,8 @@ QDialog {{ background: {surface}; }}
 #netWarn {{ color: {bad}; font-size: 9pt; }}
 QComboBox {{ border: 1px solid {border}; border-radius: 6px; padding: 4px 8px; background: {bg}; }}
 QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border}; }}
+QMenu#attach {{ background: {surface}; border: 1px solid {border}; border-radius: 14px; padding: 7px; }}
+QMenu#attach::item {{ padding: 9px 16px 9px 30px; border-radius: 9px; }}
+QMenu#attach::item:selected {{ background: {hover}; }}
+QMenu#attach::separator {{ height: 1px; background: {border}; margin: 4px 8px; }}
 """

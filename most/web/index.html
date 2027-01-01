@@ -86,6 +86,11 @@
   <footer class="bottom">
     <button type="button" id="to-end" hidden><svg aria-hidden="true"><use href="#i-down"/></svg><span>Новое</span></button>
     <p class="awake" id="awake" hidden>Не блокируйте экран и не закрывайте вкладку, пока идёт передача.</p>
+    <div id="all" class="all" hidden>
+      <a id="all-link" class="btn primary" download></a>
+      <div id="all-info" class="muted small" role="status" hidden></div>
+      <div id="all-bar" class="bar" hidden><i></i></div>
+    </div>
     <form id="text-form" class="composer">
       <input type="file" id="files" multiple aria-label="Отправить файлы">
       <label for="files" class="icon-btn attach" title="Отправить файлы"><svg aria-hidden="true"><use href="#i-clip"/></svg></label>

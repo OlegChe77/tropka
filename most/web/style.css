@@ -230,6 +230,11 @@ h1 { font-size: 28px; line-height: 1.2; margin: 18px 0 6px; }
   padding: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom));
 }
 .awake { margin: 0 6px 8px; font-size: 13px; line-height: 1.35; color: var(--muted); text-align: center; }
+/* «Скачать всё»: над полем, чтобы было видно при любой прокрутке */
+.all { margin: 0 4px 8px; text-align: center; }
+.all .btn { display: flex; }
+.all .bar { margin-bottom: 0; }
+
 .composer { position: relative; display: flex; align-items: flex-end; margin: 0; }
 #files { position: absolute; left: 12px; bottom: 12px; width: 1px; height: 1px; opacity: 0; }
 #files:focus-visible + .attach { outline: 2px solid var(--accent); }

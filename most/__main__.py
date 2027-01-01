@@ -3,7 +3,7 @@
 По умолчанию открывается окно «Лента» со значком в трее.
 --console — консольный режим: адрес, PIN и QR печатаются в терминал.
 Файлы из аргументов уходят в очередь «на телефон». В консоли
-строка с путём к файлу (можно перетащить файл в консоль) отправляет файл,
+строка с путём к файлу или папке (можно перетащить в консоль) отправляет их,
 любая другая строка — текст.
 """
 from __future__ import annotations
@@ -36,6 +36,12 @@ def _print_event(kind: str, data: dict) -> None:
         print(f"✗ Не принят: {data['name']} — {data['reason']}")
     elif kind == "text_received":
         print(f"💬 {data['device']}: {data['text']}")
+    elif kind == "pack_started":
+        print(f"… Упаковываю папку: {data['name']}")
+    elif kind == "pack_failed":
+        print(f"✗ Не отправлено: {data['name']} — {data['reason']}")
+    elif kind == "pack_skipped":
+        print(f"! {data['name']}: не вошло файлов — {data['count']} (заняты или нет доступа)")
     elif kind == "file_offered":
         print(f"↑ В очереди на телефон: {data['name']}")
     elif kind == "delivered":
@@ -55,10 +61,8 @@ def _read_console(bridge: Bridge) -> None:
         raw = line[2:] if line.startswith("& ") else line
         path = Path(raw.strip().strip("\"'"))
         try:
-            if path.is_file():
-                bridge.offer_file(path)
-            elif path.is_dir():
-                print("Папки пока не поддерживаются")
+            if path.exists():
+                bridge.offer(path)
             else:
                 bridge.offer_text(line)
                 print("↑ Текст отправлен")
@@ -68,7 +72,7 @@ def _read_console(bridge: Bridge) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="tropka", description="Тропка — файлы между ПК и телефоном")
-    ap.add_argument("files", nargs="*", help="файлы для отправки на телефон")
+    ap.add_argument("files", nargs="*", help="файлы и папки для отправки на телефон")
     ap.add_argument("--port", type=int, default=config.DEFAULT_PORT)
     ap.add_argument("--host", default="0.0.0.0",
                     help="адрес сервера (127.0.0.1 — для проверок без брандмауэра)")
@@ -94,7 +98,7 @@ def run_console(args: argparse.Namespace) -> None:
     events = Events()
     events.subscribe(_print_event)
     bridge = Bridge(store, config.downloads_dir(), events, host=args.host, port=args.port,
-                    ssl_context=ctx, pc_name=config.pc_name())
+                    ssl_context=ctx, pc_name=config.pc_name(), outbox=data / "outbox")
 
     async def run() -> None:
         await bridge.start()
@@ -110,7 +114,7 @@ def run_console(args: argparse.Namespace) -> None:
         print("Чтобы отправить на телефон: перетащите файл сюда или напишите текст и Enter.\n")
         for f in args.files:
             try:
-                bridge.offer_file(f)
+                bridge.offer(f)
             except OSError as e:
                 print(f"Ошибка: {e}")
         threading.Thread(target=_read_console, args=(bridge,), daemon=True).start()

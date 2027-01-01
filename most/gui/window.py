@@ -21,6 +21,7 @@ from ..service import BridgeService
 from ..sounds import Sounds
 from . import theme
 from .feed import FeedView, FileBubble, TextBubble, Trail
+from .sendto import SendTo
 
 
 class EventRelay(QObject):
@@ -39,6 +40,12 @@ def _icon_button(glyph: str, tip: str, name: str = "iconBtn") -> QPushButton:
     b.setCursor(Qt.PointingHandCursor)
     b.setFocusPolicy(Qt.TabFocus)  # щелчок не уводит курсор из поля ввода
     return b
+
+
+def _round(menu: QMenu) -> None:
+    """Без своей рамки и тени Windows — иначе у скруглённого меню чёрные углы."""
+    menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    menu.setAttribute(Qt.WA_TranslucentBackground)
 
 
 def qr_pixmap(text: str, size: int = 248) -> QPixmap:
@@ -329,6 +336,10 @@ class MainWindow(QMainWindow):
         self.tray = None  # ставит gui.run()
         self.online: dict[int, str] = {}
         self._offline_at: dict[int, float] = {}  # короткий обрыв связи — без звука
+        self.target: int | None = None  # кому отправлять: id телефона, None — всем
+        self._target_name = ""
+        self.sendto = SendTo()
+        self.sendto.refresh()
         self.sounds = Sounds(service.data_dir)
         self._quitting = False
         self._hint_shown = False
@@ -420,9 +431,7 @@ class MainWindow(QMainWindow):
     def _more_menu(self) -> QMenu:
         menu = QMenu(self)
         menu.setObjectName("more")
-        # без своей рамки и тени Windows — иначе у скруглённого меню чёрные углы
-        menu.setWindowFlags(menu.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
-        menu.setAttribute(Qt.WA_TranslucentBackground)
+        _round(menu)
         panel = QWidget()
         panel.setObjectName("morePanel")
         col = QVBoxLayout(panel)
@@ -533,10 +542,25 @@ class MainWindow(QMainWindow):
         self.toast.setObjectName("toast")
         self.toast.hide()
         col.addWidget(self.toast)
+        self.to_row = QWidget()
+        to = QHBoxLayout(self.to_row)
+        to.setContentsMargins(4, 0, 0, 2)
+        to.setSpacing(8)
+        cap = QLabel("Кому:")
+        cap.setObjectName("hint")
+        self.to_box = QComboBox()
+        self.to_box.setToolTip("Какому телефону отправлять файлы и текст")
+        self.to_box.currentIndexChanged.connect(self._on_target)
+        to.addWidget(cap)
+        to.addWidget(self.to_box, 1)
+        self.to_row.hide()
+        col.addWidget(self.to_row)
         row = QHBoxLayout()
         row.setSpacing(4)
-        attach = _icon_button(theme.I_ATTACH, "Выбрать файлы")
-        attach.clicked.connect(self.pick_files)
+        attach = _icon_button(theme.I_ATTACH, "Выбрать файлы или папку")
+        self.attach_menu = self._attach_menu()
+        attach.clicked.connect(lambda: self.attach_menu.popup(attach.mapToGlobal(
+            QPoint(0, -self.attach_menu.sizeHint().height() - 4))))
         self.input = InputEdit()
         self.input.submit.connect(self.send_text)
         clip = _icon_button(theme.I_PASTE, "Отправить буфер обмена: скопированный на компьютере "
@@ -551,7 +575,64 @@ class MainWindow(QMainWindow):
         col.addLayout(row)
         return w
 
+    def _attach_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.setObjectName("attach")
+        _round(menu)
+        menu.addAction("Файлы…", self.pick_files)
+        menu.addAction("Папку…", self.pick_folder)
+        menu.addSeparator()
+        self.sendto_act = menu.addAction("«Тропка» в меню проводника «Отправить»")
+        self.sendto_act.setCheckable(True)
+        self.sendto_act.triggered.connect(self.toggle_sendto)
+        self.sendto_act.setVisible(self.sendto.available)
+        # ярлык могли удалить и без нас — галочку сверяем при каждом открытии
+        menu.aboutToShow.connect(lambda: self.sendto_act.setChecked(self.sendto.enabled))
+        return menu
+
+    def toggle_sendto(self, on: bool) -> None:
+        try:
+            self.sendto.set_enabled(on)
+        except OSError as e:
+            self.say(f"Не получилось: {e}", bad=True)
+            return
+        self.say("Готово: правый щелчок по файлу → «Отправить» → «Тропка»" if on
+                 else "Пункт «Тропка» убран из меню «Отправить»")
+
+    # --- кому отправлять ---
+
+    def phone_labels(self) -> dict[int, str]:
+        """Телефоны на связи; у одинаковых имён — номера, иначе их не различить."""
+        names = list(self.online.values())
+        labels, seen = {}, {}
+        for dev in sorted(self.online):
+            name = self.online[dev]
+            seen[name] = seen.get(name, 0) + 1
+            labels[dev] = f"{name} №{seen[name]}" if names.count(name) > 1 else name
+        return labels
+
+    def _update_targets(self) -> None:
+        labels = self.phone_labels()
+        box = self.to_box
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("Всем телефонам", None)
+        for dev, label in labels.items():
+            box.addItem(label, dev)
+        # выбранный телефон отключился — выбор держим: иначе личное ушло бы всем
+        if self.target is not None and self.target not in labels:
+            box.addItem(f"{self._target_name} (не на связи)", self.target)
+        box.setCurrentIndex(max(0, box.findData(self.target)))
+        box.blockSignals(False)
+        self.to_row.setVisible(len(labels) > 1 or self.target is not None)
+
+    def _on_target(self) -> None:
+        self.target = self.to_box.currentData()
+        self._target_name = self.to_box.currentText() if self.target is not None else ""
+        self._update_targets()
+
     def _update_header(self) -> None:
+        self._update_targets()
         names = list(dict.fromkeys(self.online.values()))
         self.title.setText(", ".join(names) if names else "Телефон")
         online = bool(names)
@@ -582,29 +663,29 @@ class MainWindow(QMainWindow):
     # --- отправка ---
 
     def send_files(self, paths: list[str]) -> None:
-        skipped = 0
+        """Файлы и папки; папка сначала упаковывается в архив."""
         for p in paths:
-            if Path(p).is_dir():
-                skipped += 1
-                continue
             try:
-                self.bridge.offer_file(p)
+                self.bridge.offer(p, self.target)
             except OSError as e:
                 self.say(f"Не удалось отправить: {e}", bad=True)
-        if skipped:
-            self.say("Папки пока не поддерживаются — перетащите файлы", bad=True)
 
     def send_text(self) -> None:
         text = self.input.toPlainText().strip()
         if not text:
             return
-        self.bridge.offer_text(text)
+        self.bridge.offer_text(text, self.target)
         self.input.clear()
 
     def pick_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(self, "Отправить на телефон")
         if files:
             self.send_files(files)
+
+    def pick_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Отправить папку на телефон")
+        if folder:
+            self.send_files([folder])
 
     def send_clipboard(self) -> None:
         mime = QGuiApplication.clipboard().mimeData()
@@ -618,7 +699,7 @@ class MainWindow(QMainWindow):
             QGuiApplication.clipboard().image().save(str(path), "PNG")
             self.send_files([str(path)])
         elif mime.hasText() and mime.text().strip():
-            self.bridge.offer_text(mime.text())
+            self.bridge.offer_text(mime.text(), self.target)
         else:
             self.say("В буфере обмена ничего нет")
 
@@ -627,6 +708,9 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, e) -> None:
         if e.mimeData().hasUrls() and any(u.isLocalFile() for u in e.mimeData().urls()):
             e.acceptProposedAction()
+            self.drop_hint.setText("Отпустите, чтобы отправить "
+                                   + (f"только на {self._target_name}" if self.target is not None
+                                      else "на телефон"))
             area = self.pair_page if self.feed.isHidden() else self.feed
             self.drop_hint.setGeometry(area.geometry().adjusted(12, 12, -12, -12))
             self.drop_hint.raise_()
@@ -691,17 +775,45 @@ class MainWindow(QMainWindow):
                      False, item=d["item"])
             self.sounds.play("text")
             self._notify(f"{d['device']}: {d['text'][:200]}")
+        elif kind == "pack_started":
+            b = FileBubble(True, pc, datetime.now().timestamp(), d["name"], None,
+                           to=self._to_label(d))
+            b.on_cancel = lambda pack=d["id"]: self.bridge.cancel_pack(pack)
+            b.set_packing(0, 0)
+            feed.transfers[d["id"]] = b
+            feed.add(b, True)
+        elif kind == "pack_progress":
+            if b := feed.transfers.get(d["id"]):
+                b.set_packing(d["done"], d["total"])
+        elif kind == "pack_failed":
+            if b := feed.transfers.pop(d["id"], None):
+                b.set_failed(d["reason"])
+        elif kind == "pack_skipped":
+            self.say(f"{d['name']}: не вошло файлов — {d['count']} (заняты или нет доступа)",
+                     bad=True)
         elif kind == "file_offered":
-            b = FileBubble(True, pc, datetime.now().timestamp(), d["name"], d["size"], d["path"])
-            feed.add(b, True, item=d["item"])
+            if b := feed.transfers.pop(d["pack"], None):  # папка упакована
+                b.size = d["size"]
+                b.set_done(d["path"])
+                feed.items[d["item"]] = b
+            else:
+                b = FileBubble(True, pc, datetime.now().timestamp(), d["name"], d["size"],
+                               d["path"], self._to_label(d))
+                feed.add(b, True, item=d["item"])
         elif kind == "text_offered":
-            feed.add(TextBubble(True, pc, datetime.now().timestamp(), d["text"]), True,
-                     item=d["item"])
+            feed.add(TextBubble(True, pc, datetime.now().timestamp(), d["text"],
+                                self._to_label(d)), True, item=d["item"])
         elif kind == "delivered":
             b = feed.items.get(d["item"])
             if isinstance(b, FileBubble):
                 b.set_done(b.path, device=d["device"])
             self.sounds.play("delivered")
+
+    def _to_label(self, d: dict) -> str | None:
+        """Адресат для подписи в ленте; всем — без подписи."""
+        if d["to_id"] is None:
+            return None
+        return self.phone_labels().get(d["to_id"]) or d["to"] or "один телефон"
 
     def _notify(self, text: str) -> None:
         if self.tray and not (self.isVisible() and self.isActiveWindow()):
