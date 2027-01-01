@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тропка — макет нового вида</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#c9ced3;color:#14181c;font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+body.dark{background:#050607;color:#e8ecea}
+.bar0{display:flex;gap:12px;align-items:center;margin-bottom:20px;flex-wrap:wrap}
+.bar0 button{font:inherit;font-weight:600;padding:10px 16px;border:0;border-radius:10px;background:#14181c;color:#fff;cursor:pointer}
+.dark .bar0 button{background:#e8ecea;color:#14181c}
+h2{font-size:20px;margin:28px 0 4px}
+.why{margin:0 0 14px;max-width:70ch}
+.row{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+figure{margin:0}
+figcaption{font-size:13px;margin-bottom:6px;opacity:.75}
+
+.A{--bg:#f1f4f9;--sf:#fff;--tx:#15181d;--mu:#616b7b;--ln:#e0e5ee;--ac:#2f6fed;--at:#fff;--out:#dce8ff;--soft:#e8effd;--ok:#187a43}
+.B{--bg:#edf2ef;--sf:#fff;--tx:#14201a;--mu:#5a6961;--ln:#d9e2dd;--ac:#1c7c54;--at:#fff;--out:#d3ebde;--soft:#e2f1e9;--ok:#1c7c54}
+.dark .A{--bg:#14161b;--sf:#20232a;--tx:#e8eaed;--mu:#9aa0ab;--ln:#2e323b;--ac:#6b97ff;--at:#0b1020;--out:#253a63;--soft:#222c42;--ok:#3ccf7e}
+.dark .B{--bg:#0f1512;--sf:#1a221e;--tx:#e6ede9;--mu:#95a49c;--ln:#2a3630;--ac:#4cc38a;--at:#07140d;--out:#1d4332;--soft:#1c3328;--ok:#4cc38a}
+
+.scr{background:var(--bg);color:var(--tx);display:flex;flex-direction:column;position:relative;overflow:hidden;border:1px solid var(--ln)}
+.ph{width:360px;height:700px;border-radius:30px;font-size:16px}
+.pc{width:400px;height:640px;border-radius:8px;font-size:14px}
+.win{display:flex;justify-content:space-between;padding:6px 12px;font-size:12px;background:var(--sf);color:var(--mu)}
+svg{display:block;flex:none}
+.top{display:flex;align-items:center;gap:10px;padding:10px 8px 10px 14px;background:var(--sf);border-bottom:1px solid var(--ln)}
+.ava{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);flex:none}
+.who{flex:1;min-width:0}.who b{display:block;font-size:1.06em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st{font-size:13px;color:var(--ok);display:flex;align-items:center;gap:6px}
+.st:before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.st.off{color:var(--mu)}
+.ib{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;color:var(--tx)}
+.pc .ib{width:38px;height:38px}
+.feed{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:8px;padding:14px;min-height:0}
+.day{align-self:stretch;display:flex;align-items:center;justify-content:center;gap:10px;font-size:13px;color:var(--mu)}
+.B .day:before,.B .day:after{content:"";flex:1;height:4px;background:radial-gradient(circle,var(--ln) 0 2px,transparent 2.3px) 0 0/10px 4px}
+.m{max-width:82%;padding:10px 12px 8px;border-radius:18px;background:var(--sf);border:1px solid var(--ln);align-self:flex-start;border-bottom-left-radius:5px}
+.m.me{align-self:flex-end;background:var(--out);border-color:transparent;border-radius:18px 18px 5px 18px}
+.meta{font-size:12.5px;color:var(--mu);margin-top:3px;display:flex;gap:6px;align-items:center}
+.me .meta{justify-content:flex-end}
+.dark .me .meta{color:#b7c6c0}
+.link{color:var(--ac);font-weight:600;font-size:14px}
+.f{display:flex;gap:10px;align-items:center}.f b{display:block;font-weight:600;overflow-wrap:anywhere;line-height:1.25}
+.fi{width:44px;height:44px;border-radius:12px;background:var(--soft);color:var(--ac);display:grid;place-items:center;flex:none}
+.me .fi{background:var(--sf)}
+.sub{font-size:13px;color:var(--mu)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 16px;border-radius:12px;font-weight:600;background:var(--ac);color:var(--at);font-size:15px}
+.btn.q{background:var(--soft);color:var(--ac)}
+.pc .btn{min-height:34px;font-size:13px;padding:0 12px;border-radius:10px}
+.btn.tg{background:#229ed9;color:#fff}
+.acts{display:flex;gap:8px;margin-top:8px}.acts .btn{flex:1}
+.pic{width:100%;height:132px;border-radius:12px;display:block;margin-bottom:6px}
+.pr{height:6px;border-radius:3px;margin:8px 0 2px;background:linear-gradient(90deg,var(--ac) 62%,var(--ln) 62%)}
+.B .pr{height:8px;border-radius:0;background:linear-gradient(90deg,var(--ac) 62%,#9db5a8 62%);-webkit-mask:radial-gradient(circle,#000 0 3px,transparent 3.4px) 0 0/12px 8px;mask:radial-gradient(circle,#000 0 3px,transparent 3.4px) 0 0/12px 8px}
+.dark .B .pr{background:linear-gradient(90deg,var(--ac) 62%,#47604f 62%)}
+.cmp{display:flex;align-items:center;gap:6px;padding:8px 10px;background:var(--sf);border-top:1px solid var(--ln)}
+.ph .cmp{padding-bottom:18px}
+.inp{flex:1;min-height:44px;border-radius:22px;background:var(--bg);color:var(--mu);display:flex;align-items:center;padding:0 16px;white-space:nowrap;overflow:hidden}
+.pc .inp{min-height:38px}
+.snd{width:44px;height:44px;border-radius:50%;background:var(--ac);color:var(--at);display:grid;place-items:center;flex:none}
+.pc .snd{width:38px;height:38px}
+.emp{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:16px 24px}
+.emp h3{margin:0;font-size:19px}
+.qr{background:#fff;border-radius:16px;padding:12px}
+.pin{font-size:26px;font-weight:600;letter-spacing:5px}
+.way{display:flex;align-items:center;gap:10px;color:var(--ac)}
+.way i{width:110px;height:6px;background:radial-gradient(circle,var(--ac) 0 2.5px,transparent 2.9px) 0 0/12px 6px}
+.A .way{display:none}
+.menu{width:260px;background:var(--sf);color:var(--tx);border:1px solid var(--ln);border-radius:16px;padding:8px}
+.mi{display:flex;align-items:center;gap:12px;min-height:46px;padding:0 12px;font-size:15px}
+.mi span{margin-left:auto;color:var(--ac);font-weight:600;font-size:13px}
+.mf{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--ln);margin-top:6px;padding:10px 4px 4px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<symbol id="pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+<symbol id="ph" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+<symbol id="dots" viewBox="0 0 24 24"><path stroke-width="3.4" d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+<symbol id="clip" viewBox="0 0 24 24"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8l-8.400 8.400a1.700 1.700 0 0 1-2.400-2.400L14.500 7.300"/></symbol>
+<symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+<symbol id="qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2M20 14v.01M14 20h2M20 18v2"/></symbol>
+<symbol id="dir" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="doc" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></symbol>
+<symbol id="snd" viewBox="0 0 24 24"><path d="M4 9.500h3.500L12 5.500v13l-4.500-4H4zM15.500 9a4 4 0 0 1 0 6M18 6.500a7.500 7.500 0 0 1 0 11"/></symbol>
+<symbol id="bin" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+<symbol id="brd" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.500h6V4M9 11h6M9 15h4"/></symbol>
+<symbol id="hrt" viewBox="0 0 24 24"><path d="M12 20S4 15 4 9.300A4.300 4.300 0 0 1 12 7a4.300 4.300 0 0 1 8 2.300C20 15 12 20 12 20z"/></symbol>
+<symbol id="tg" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M21 4 3 11.200l5.400 1.900L17 7.600l-6.600 6.500v5.400l3-3.600 4.600 3.400z"/></symbol>
+</svg>
+
+<div class="bar0"><button id="t">Показать тёмную тему</button><span>Макет: кнопки внутри экранов не работают, QR ненастоящий.</span></div>
+<div id="out"></div>
+
+<script>
+const i=(n,s=22)=>`<svg width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#${n}"/></svg>`;
+const pic=`<svg class="pic" viewBox="0 0 260 132" preserveAspectRatio="xMidYMid slice"><path fill="#a9cfe3" d="M0 0h260v132H0z"/><circle cx="200" cy="34" r="15" fill="#fff3c9"/><path fill="#6d93a0" d="m0 92 62-52 48 42 42-30 108 60v20H0z"/><path fill="#3f6b58" d="M0 104q70-26 140-4t120-8v40H0z"/><path fill="#e3d5ae" d="M118 132q34-14 12-32 22 12 40 32z"/></svg>`;
+function qr(){const n=25;let s=7,r='';const f=(x,y)=>{for(const[a,b]of[[0,0],[18,0],[0,18]]){const u=x-a,v=y-b;if(u>=-1&&u<=7&&v>=-1&&v<=7){if(u<0||v<0||u>6||v>6)return 0;const d=Math.max(Math.abs(u-3),Math.abs(v-3));return d!==2?1:0}}s=(s*1103515245+12345)%2147483648;return s/2147483648>.52?1:0};
+for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(f(x,y))r+=`M${x} ${y}h1v1h-1z`;return`<svg width="200" height="200" viewBox="0 0 25 25" shape-rendering="crispEdges"><path fill="#111" d="${r}"/></svg>`}
+const phone=`<figure><figcaption>Телефон: лента-чат, поле внизу</figcaption><div class="scr ph">
+<div class="top"><div class="ava">${i('pc')}</div><div class="who"><b>Мой ПК</b><div class="st">На связи</div></div><div class="ib">${i('dots')}</div></div>
+<div class="feed"><div class="day">Сегодня</div>
+<div class="m" style="width:82%">${pic}<b>Отпуск 2026.jpg</b><div class="sub">2,3 МБ</div><div class="acts"><div class="btn">Скачать</div><div class="btn q">Посмотреть</div></div><div class="meta">Мой ПК · 13:36</div></div>
+<div class="m">Адрес: Лесная, 12, второй подъезд<div class="meta"><span class="link">Копировать</span> · 13:37</div></div>
+<div class="m me" style="width:78%"><div class="f"><div class="fi">${i('doc')}</div><div><b>Договор.pdf</b><div class="sub">5,1 из 8,2 МБ · 12 МБ/с</div></div></div><div class="pr"></div></div>
+</div>
+<div class="cmp"><div class="ib">${i('clip',24)}</div><div class="inp">Текст или ссылка</div><div class="snd">${i('up')}</div></div></div></figure>`;
+const win='<div class="win"><span>Тропка</span><span>–  □  ×</span></div>';
+const cmp=`<div class="cmp"><div class="ib">${i('clip')}</div><div class="inp">Текст или перетащите файлы</div><div class="ib">${i('brd')}</div><div class="snd">${i('up',20)}</div></div>`;
+const pc=`<figure><figcaption>Компьютер: телефон подключён</figcaption><div class="scr pc">${win}
+<div class="top"><div class="ava">${i('ph')}</div><div class="who"><b>Galaxy S23</b><div class="st">На связи</div></div><div class="ib">${i('dir')}</div><div class="ib">${i('qr')}</div><div class="ib">${i('dots')}</div></div>
+<div class="feed"><div class="day">Сегодня</div>
+<div class="m me" style="width:70%">${pic}<b>Отпуск 2026.jpg</b><div class="sub">2,3 МБ</div><div class="meta">✓ скачал Galaxy S23 · 13:36</div></div>
+<div class="m me">Адрес: Лесная, 12, второй подъезд<div class="meta"><span class="link">Копировать</span> · 13:37</div></div>
+<div class="m" style="width:74%"><div class="f"><div class="fi">${i('doc')}</div><div><b>Договор.pdf</b><div class="sub">8,2 МБ</div></div></div><div class="acts"><div class="btn q">Открыть</div><div class="btn q">В папке</div></div><div class="meta">Galaxy S23 · 13:38</div></div>
+</div>${cmp}</div></figure>`;
+const empty=`<figure><figcaption>Компьютер: телефон ещё не подключён</figcaption><div class="scr pc">${win}
+<div class="top"><div class="ava">${i('ph')}</div><div class="who"><b>Телефон</b><div class="st off">Не подключён</div></div><div class="ib">${i('dir')}</div><div class="ib">${i('qr')}</div><div class="ib">${i('dots')}</div></div>
+<div class="emp"><div class="way">${i('ph',26)}<i></i>${i('pc',28)}</div><h3>Наведите камеру телефона на код</h3><div class="qr">${qr()}</div><div class="pin">482 915</div><div class="sub">PIN, если входите вручную: 192.168.1.20:47321<br>Телефон должен быть в той же сети Wi‑Fi</div><div class="link">Не открывается?</div></div>${cmp}</div></figure>`;
+const menu=`<figure><figcaption>Меню «⋯» (одинаковое)</figcaption><div class="menu"><div class="mi">${i('snd')}Звук<span>Включён</span></div><div class="mi">${i('bin')}Очистить ленту</div><div class="mf"><div class="btn q">${i('hrt',18)}Помощь проекту</div><div class="btn tg">${i('tg',18)}Контакты</div></div></div></figure>`;
+const all=phone+pc+empty+menu;
+out.innerHTML=`<h2>Вариант 1. Тропа</h2><p class="why">Хвойный зелёный цвет и точечная «тропка»: она показывает ход передачи, делит дни и соединяет телефон с компьютером на пустом экране.</p><div class="row B">${all}</div>
+<h2>Вариант 2. Синий</h2><p class="why">Нынешний синий цвет, обычная полоса передачи. Расположение то же.</p><div class="row A">${all}</div>`;
+t.onclick=()=>{const d=document.body.classList.toggle('dark');t.textContent=d?'Показать светлую тему':'Показать тёмную тему'};
+</script>
+</body>
+</html>
